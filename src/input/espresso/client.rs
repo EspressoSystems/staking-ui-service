@@ -512,22 +512,37 @@ mod test {
 
     use super::*;
 
+    use alloy::node_bindings::Anvil;
     use async_lock::RwLock;
     use espresso_node::{
         api::{
             Options,
             data_source::testing::TestableSequencerDataSource,
-            sql::DataSource,
+            sql::sqlite::DataSource,
             test_helpers::{TestNetwork, TestNetworkConfigBuilder},
         },
-        testing::TestConfigBuilder,
+        testing::{TestConfig, TestConfigBuilder},
     };
     use espresso_types::traits::PersistenceOptions;
-    use hotshot_query_service::{data_source::SqlDataSource, testing::mocks::MOCK_UPGRADE};
+    use hotshot_query_service::data_source::sql::sqlite::SqlDataSource;
     use hotshot_types::{data::EpochNumber, traits::block_contents::BlockHeader};
     use portpicker::pick_unused_port;
     use surf_disco::{Error, StatusCode};
     use tokio::task::spawn;
+
+    /// Mines an L1 block per second. In automine mode the contract deployment mines blocks faster
+    /// than one per second, anvil's clock runs ahead of the system clock, and from 0.6 every
+    /// proposed header fails validation with "Timestamp drift too high".
+    fn network_config() -> TestConfig<1> {
+        TestConfigBuilder::default()
+            .anvil_provider(
+                Anvil::new()
+                    .block_time(1)
+                    .args(["--slots-in-an-epoch", "0"])
+                    .spawn(),
+            )
+            .build()
+    }
 
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn test_epochs() {
@@ -604,7 +619,7 @@ mod test {
         let config = TestNetworkConfigBuilder::with_num_nodes()
             .api_config(options.clone())
             .persistences([persistence.clone()])
-            .network_config(TestConfigBuilder::default().build())
+            .network_config(network_config())
             .build();
         let network = TestNetwork::new(config, UPGRADE).await;
         wait_for_api(port).await;
@@ -614,8 +629,19 @@ mod test {
             .await
             .unwrap();
 
+        // The query service indexes a decided leaf asynchronously.
         let leaf = network.server.decided_leaf().await;
-        assert_eq!(leaf, client.leaf(leaf.height()).await.unwrap());
+        let fetched = timeout(Duration::from_secs(30), async {
+            loop {
+                match client.leaf(leaf.height()).await {
+                    Ok(fetched) => break fetched,
+                    Err(_) => sleep(Duration::from_millis(100)).await,
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("leaf {} not indexed within 30s", leaf.height()));
+        assert_eq!(leaf, fetched);
 
         // Check an unavailable leaf.
         let err = client.leaf(1_000_000).await.unwrap_err();
@@ -626,8 +652,7 @@ mod test {
         let port = pick_unused_port().unwrap();
 
         // We need persistence so that we can restart the network and have it resume where it left
-        // off. Runs at MOCK_UPGRADE (0.1 -> 0.2): with espresso-network 0.6.3.x a single node
-        // restarted at 0.4 cannot fetch its forgotten fee accounts and never decides again.
+        // off.
         let storage = DataSource::create_storage().await;
         let persistence =
             <DataSource as TestableSequencerDataSource>::persistence_options(&storage);
@@ -637,9 +662,9 @@ mod test {
         let config = TestNetworkConfigBuilder::with_num_nodes()
             .api_config(options.clone())
             .persistences([persistence.clone()])
-            .network_config(TestConfigBuilder::default().build())
+            .network_config(network_config())
             .build();
-        let mut network = TestNetwork::new(config, MOCK_UPGRADE).await;
+        let mut network = TestNetwork::new(config, UPGRADE).await;
         wait_for_api(port).await;
 
         let opt = QueryServiceOptions {
@@ -698,9 +723,9 @@ mod test {
         let config = TestNetworkConfigBuilder::with_num_nodes()
             .api_config(options)
             .persistences([persistence])
-            .network_config(TestConfigBuilder::default().build())
+            .network_config(network_config())
             .build();
-        let mut network = TestNetwork::new(config, MOCK_UPGRADE).await;
+        let mut network = TestNetwork::new(config, UPGRADE).await;
 
         // The same stream should pick up exactly where we left off.
         wait_for_leaves(&client, &mut leaves, next_leaf..next_leaf + 5).await;
@@ -828,8 +853,7 @@ mod test {
             .server
             .consensus_handle()
             .membership_coordinator()
-            .await
-            .stake_table_for_epoch(Some(epoch))
+            .stake_table_for_epoch(epoch)
             .unwrap()
             .coordinator
             .membership()

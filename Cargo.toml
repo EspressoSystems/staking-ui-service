@@ -20,7 +20,7 @@ testing = [
     "espresso-contract-deployer",
     "espresso-node",
     "espresso-types/testing",
-    "hotshot-state-prover",
+    "hotshot-state-prover/testing",
     "pretty_assertions",
     "rand",
     "staking-cli",
@@ -46,12 +46,12 @@ committable = { git = "https://github.com/EspressoSystems/commit.git", features 
 ] }
 derivative = "2"
 derive_more = "2.0"
-espresso-types = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.6.3.15" }
+espresso-types = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.7.2.1" }
 futures = "0.3"
 hickory-resolver = "0.25"
-hotshot-contract-adapter = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.6.3.15" }
-hotshot-query-service = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.6.3.15" }
-hotshot-types = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.6.3.15" }
+hotshot-contract-adapter = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.7.2.1" }
+hotshot-query-service = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.7.2.1" }
+hotshot-types = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.7.2.1" }
 im = { version = "15", features = ["serde"] }
 log-panics = { version = "2.0", features = ["with-backtrace"] }
 parking_lot = "0.12"
@@ -73,16 +73,15 @@ vbs = "0.1"
 
 # Testing dependencies
 async-trait = "0.1.89"
-espresso-contract-deployer = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.6.3.15", optional = true }
-espresso-node = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.6.3.15", features = [
-    "embedded-db",
+espresso-contract-deployer = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.7.2.1", optional = true }
+espresso-node = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.7.2.1", features = [
     "testing",
 ], optional = true }
-hotshot-state-prover = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.6.3.15", optional = true }
+hotshot-state-prover = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.7.2.1", optional = true }
 pretty_assertions = { version = "1", optional = true }
 rand = { version = "0.8", optional = true }
-staking-cli = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.6.3.15", optional = true }
-versions = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.6.3.15", optional = true }
+staking-cli = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.7.2.1", optional = true }
+versions = { git = "https://github.com/EspressoSystems/espresso-network.git", tag = "0.7.2.1", optional = true }
 
 [build-dependencies]
 anyhow = "1"

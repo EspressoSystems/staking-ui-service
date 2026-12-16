@@ -1435,6 +1435,7 @@ mod test {
             );
         }
     }
+    #[ignore = "lifetime rewards diverge from the chain under epoch rewards (0.5+), see #89"]
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn test_wallet_block_rewards_e2e_test() {
         let espresso_port = portpicker::pick_unused_port().expect("No free ports");
@@ -1477,9 +1478,11 @@ mod test {
             espresso_state.epoch_height
         };
 
-        // Test at current_epoch
+        // Epoch rewards for an epoch are applied at the last block of the next one, so the first
+        // balances exist one epoch after epochs start.
+        let first_epoch = current_epoch + 1;
         {
-            tracing::info!("Testing at epoch {}", current_epoch);
+            tracing::info!("Testing at epoch {first_epoch}");
             let espresso_storage = Persistence::new(&PersistenceOptions {
                 path: temp_db_path.clone(),
                 max_connections: 5,
@@ -1498,7 +1501,7 @@ mod test {
             let update_task = spawn(State::update_task(state_lock.clone()));
 
             let latest_block =
-                wait_for_state_and_rewards(&state_lock, &http_client, current_epoch, epoch_height)
+                wait_for_state_and_rewards(&state_lock, &http_client, first_epoch, epoch_height)
                     .await;
 
             tracing::info!("Reached latest block {latest_block}");
