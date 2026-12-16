@@ -512,6 +512,7 @@ mod test {
 
     use super::*;
 
+    use alloy::node_bindings::Anvil;
     use async_lock::RwLock;
     use espresso_node::{
         api::{
@@ -520,7 +521,7 @@ mod test {
             sql::sqlite::DataSource,
             test_helpers::{TestNetwork, TestNetworkConfigBuilder},
         },
-        testing::TestConfigBuilder,
+        testing::{TestConfig, TestConfigBuilder},
     };
     use espresso_types::traits::PersistenceOptions;
     use hotshot_query_service::data_source::sql::sqlite::SqlDataSource;
@@ -528,6 +529,20 @@ mod test {
     use portpicker::pick_unused_port;
     use surf_disco::{Error, StatusCode};
     use tokio::task::spawn;
+
+    /// Mines an L1 block per second. In automine mode the contract deployment mines blocks faster
+    /// than one per second, anvil's clock runs ahead of the system clock, and from 0.6 every
+    /// proposed header fails validation with "Timestamp drift too high".
+    fn network_config() -> TestConfig<1> {
+        TestConfigBuilder::default()
+            .anvil_provider(
+                Anvil::new()
+                    .block_time(1)
+                    .args(["--slots-in-an-epoch", "0"])
+                    .spawn(),
+            )
+            .build()
+    }
 
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn test_epochs() {
@@ -604,7 +619,7 @@ mod test {
         let config = TestNetworkConfigBuilder::with_num_nodes()
             .api_config(options.clone())
             .persistences([persistence.clone()])
-            .network_config(TestConfigBuilder::default().build())
+            .network_config(network_config())
             .build();
         let network = TestNetwork::new(config, UPGRADE).await;
         wait_for_api(port).await;
@@ -647,7 +662,7 @@ mod test {
         let config = TestNetworkConfigBuilder::with_num_nodes()
             .api_config(options.clone())
             .persistences([persistence.clone()])
-            .network_config(TestConfigBuilder::default().build())
+            .network_config(network_config())
             .build();
         let mut network = TestNetwork::new(config, UPGRADE).await;
         wait_for_api(port).await;
@@ -708,7 +723,7 @@ mod test {
         let config = TestNetworkConfigBuilder::with_num_nodes()
             .api_config(options)
             .persistences([persistence])
-            .network_config(TestConfigBuilder::default().build())
+            .network_config(network_config())
             .build();
         let mut network = TestNetwork::new(config, UPGRADE).await;
 
