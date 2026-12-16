@@ -248,10 +248,10 @@ mod test {
     use alloy::node_bindings::Anvil;
     use espresso_node::api;
     use espresso_node::api::data_source::testing::TestableSequencerDataSource;
-    use espresso_node::api::sql::DataSource;
+    use espresso_node::api::sql::sqlite::DataSource;
     use espresso_node::api::test_helpers::{TestNetwork, TestNetworkConfigBuilder};
     use espresso_node::testing::TestConfigBuilder;
-    use hotshot_query_service::data_source::SqlDataSource;
+    use hotshot_query_service::data_source::sql::sqlite::SqlDataSource;
     use hotshot_query_service::testing::mocks::MOCK_UPGRADE;
     use portpicker::pick_unused_port;
     use staking_ui_service::input::espresso::testing::{start_pos_network, wait_for_api};

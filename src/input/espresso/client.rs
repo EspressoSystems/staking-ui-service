@@ -517,13 +517,15 @@ mod test {
         api::{
             Options,
             data_source::testing::TestableSequencerDataSource,
-            sql::DataSource,
+            sql::sqlite::DataSource,
             test_helpers::{TestNetwork, TestNetworkConfigBuilder},
         },
         testing::TestConfigBuilder,
     };
     use espresso_types::traits::PersistenceOptions;
-    use hotshot_query_service::{data_source::SqlDataSource, testing::mocks::MOCK_UPGRADE};
+    use hotshot_query_service::{
+        data_source::sql::sqlite::SqlDataSource, testing::mocks::MOCK_UPGRADE,
+    };
     use hotshot_types::{data::EpochNumber, traits::block_contents::BlockHeader};
     use portpicker::pick_unused_port;
     use surf_disco::{Error, StatusCode};
@@ -828,8 +830,7 @@ mod test {
             .server
             .consensus_handle()
             .membership_coordinator()
-            .await
-            .stake_table_for_epoch(Some(epoch))
+            .stake_table_for_epoch(epoch)
             .unwrap()
             .coordinator
             .membership()

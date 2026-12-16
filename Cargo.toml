@@ -20,7 +20,7 @@ testing = [
     "espresso-contract-deployer",
     "espresso-node",
     "espresso-types/testing",
-    "hotshot-state-prover",
+    "hotshot-state-prover/testing",
     "pretty_assertions",
     "rand",
     "staking-cli",

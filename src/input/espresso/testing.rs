@@ -21,17 +21,17 @@ use espresso_node::{
     api::{
         self,
         data_source::testing::TestableSequencerDataSource,
-        sql::DataSource,
+        sql::sqlite::DataSource,
         test_helpers::{TestNetwork, TestNetworkConfigBuilder},
     },
     testing::TestConfigBuilder,
 };
 use espresso_types::{
-    AuthenticatedValidatorMap, ChainConfig, Leaf2, MOCK_SEQUENCER_VERSIONS, NodeState, PubKey,
-    SeqTypes, ValidatedState, traits::PersistenceOptions, v0_3::RegisteredValidator,
+    AuthenticatedValidatorMap, ChainConfig, Leaf2, NodeState, PubKey, SeqTypes, ValidatedState,
+    traits::PersistenceOptions, v0_3::RegisteredValidator,
 };
 use futures::{Stream, StreamExt, stream};
-use hotshot_query_service::data_source::{SqlDataSource, sql::testing::TmpDb};
+use hotshot_query_service::data_source::sql::sqlite::{SqlDataSource, testing::TmpDb};
 use hotshot_types::{
     data::{EpochNumber, QuorumProposal2, QuorumProposalWrapper, ViewNumber},
     drb::DrbResult,
@@ -247,7 +247,7 @@ impl MockEspressoClient {
         let mut block_header = Leaf2::genesis(
             &Default::default(),
             &NodeState::mock(),
-            MOCK_SEQUENCER_VERSIONS.base,
+            versions::version(0, 1),
         )
         .await
         .block_header()
