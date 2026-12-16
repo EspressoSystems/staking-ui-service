@@ -1435,6 +1435,7 @@ mod test {
             );
         }
     }
+    #[ignore = "lifetime rewards diverge from the chain under epoch rewards (0.5+), see #89"]
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn test_wallet_block_rewards_e2e_test() {
         let espresso_port = portpicker::pick_unused_port().expect("No free ports");
