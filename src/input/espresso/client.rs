@@ -614,8 +614,19 @@ mod test {
             .await
             .unwrap();
 
+        // The query service indexes a decided leaf asynchronously.
         let leaf = network.server.decided_leaf().await;
-        assert_eq!(leaf, client.leaf(leaf.height()).await.unwrap());
+        let fetched = timeout(Duration::from_secs(30), async {
+            loop {
+                match client.leaf(leaf.height()).await {
+                    Ok(fetched) => break fetched,
+                    Err(_) => sleep(Duration::from_millis(100)).await,
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("leaf {} not indexed within 30s", leaf.height()));
+        assert_eq!(leaf, fetched);
 
         // Check an unavailable leaf.
         let err = client.leaf(1_000_000).await.unwrap_err();
