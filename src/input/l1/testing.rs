@@ -1622,8 +1622,11 @@ pub fn assert_events_eq(l: &L1Event, r: &L1Event) {
         (L1Event::Reward(l), L1Event::Reward(r)) => {
             assert_eq!(l, r);
         }
+        (L1Event::StakeTableV4(l), L1Event::StakeTableV4(r)) => {
+            assert_eq!(l, r);
+        }
         (l, r) => {
-            panic!("Reward event mismatched with stake table event:\n{l:#?}\n{r:#?}");
+            panic!("mismatched event kinds:\n{l:#?}\n{r:#?}");
         }
     }
 }

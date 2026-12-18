@@ -1404,12 +1404,16 @@ mod test {
         types::common::{Address, NodeMetadataContent},
     };
     use alloy::primitives::{FixedBytes, U256};
-    use espresso_types::{RegisteredValidatorMap, StakeTableState, v0_3::StakeTableEvent};
+    use espresso_types::{
+        StakeTableState,
+        v0_3::{AuthenticatedValidator, StakeTableEvent},
+    };
     use hotshot_contract_adapter::sol_types::StakeTableV3::{
         Delegated, ExitEscrowPeriodUpdated, MetadataUriUpdated, P2pAddrUpdated, Undelegated,
         ValidatorExit, ValidatorExitClaimed, ValidatorRegisteredV2, WithdrawalClaimed,
         X25519KeyUpdated,
     };
+    use hotshot_types::traits::signature_key::SchemeId;
     use pretty_assertions::assert_eq;
     use reqwest::Url;
     use tide_disco::{Error as _, StatusCode};
@@ -1452,11 +1456,13 @@ mod test {
     /// used by consensus.
     fn check_stake_table_consistency(nodes: &NodeSet, stake_table: &StakeTableState) {
         tracing::debug!("checking state consistency");
-        let validators: RegisteredValidatorMap = stake_table
+        // The node set holds the validators the node can take into a stake table: authenticated,
+        // with a Schnorr key and a BLS or an SLH-DSA key.
+        let validators: HashMap<Address, AuthenticatedValidator<BLSPubKey>> = stake_table
             .validators()
-            .clone()
-            .into_iter()
-            .filter(|(_, v)| v.authenticated)
+            .values()
+            .filter_map(|v| AuthenticatedValidator::try_from(v).ok())
+            .map(|v| (v.account, v))
             .collect();
         assert_eq!(validators.len(), nodes.len());
         for node in nodes.values() {
@@ -1467,7 +1473,11 @@ mod test {
                 Ratio::new(validator.commission.into(), 10_000),
             );
             assert_eq!(node.stake, validator.stake);
-            assert_eq!(node.staking_key, validator.stake_table_key.unwrap().into());
+            let staking_key = validator
+                .consensus_key(SchemeId::Bls)
+                .or_else(|| validator.consensus_key(SchemeId::SlhDsa))
+                .unwrap();
+            assert_eq!(node.staking_key, staking_key.into());
         }
     }
 
@@ -2094,12 +2104,13 @@ mod test {
     /// * if an event is invalid, the state is not modified and no updates are recorded.
     async fn test_events(
         metadata_fetcher: &impl MetadataFetcher,
-        events: impl IntoIterator<Item = StakeTableV3Events>,
+        events: impl IntoIterator<Item = impl Into<L1Event>>,
     ) -> BlockData {
         let mut curr = BlockData::empty(0);
         let mut stake_table = StakeTableState::default();
 
         for (i, event) in events.into_iter().enumerate() {
+            let event: L1Event = event.into();
             let number = i as u64 + 1;
             let next = curr
                 .next(
@@ -2113,7 +2124,7 @@ mod test {
             let node_set_update = next.node_set_update.as_ref().unwrap();
             let wallets_update = next.wallets_update.as_ref().unwrap();
 
-            if let Ok(stake_table_event) = StakeTableEvent::try_from(event) {
+            if let Some(stake_table_event) = node_stake_table_event(&event) {
                 // This event affects the stake table. Check consistency between `next` and the
                 // consensus protocol's [`StakeTableState`].
                 if !matches!(stake_table.apply_event(stake_table_event), Ok(Ok(_))) {
@@ -2129,6 +2140,19 @@ mod test {
         }
 
         curr
+    }
+
+    /// The event the Espresso node applies to its stake table for `event`, if any.
+    fn node_stake_table_event(event: &L1Event) -> Option<StakeTableEvent> {
+        match event {
+            L1Event::StakeTable(ev) => StakeTableEvent::try_from(ev.as_ref().clone()).ok(),
+            L1Event::StakeTableV4(ev) => Some(match ev.as_ref().clone() {
+                StakeTableV4OnlyEvent::ValidatorRegistered(e) => e.into(),
+                StakeTableV4OnlyEvent::SlhDsaKeyUpdated(e) => e.into(),
+                StakeTableV4OnlyEvent::ConsensusKeysUpdated(e) => e.into(),
+            }),
+            L1Event::Reward(_) => None,
+        }
     }
 
     #[test_log::test(tokio::test)]
