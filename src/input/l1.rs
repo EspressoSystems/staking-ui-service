@@ -1651,7 +1651,7 @@ mod test {
         assert_eq!(node.address, event.account);
         assert_eq!(
             node.staking_key,
-            PubKey::try_from(event.blsVK).unwrap().into()
+            BLSPubKey::from(BLSPubKey::try_from(event.blsVK).unwrap()).into()
         );
         assert_eq!(
             node.state_key,
@@ -1699,7 +1699,7 @@ mod test {
             .expect("V2-registered node present in node set");
         assert_eq!(
             node.staking_key,
-            PubKey::try_from(event.blsVK).unwrap().into()
+            BLSPubKey::from(BLSPubKey::try_from(event.blsVK).unwrap()).into()
         );
         assert_eq!(
             node.state_key,
@@ -1732,7 +1732,7 @@ mod test {
             .expect("V1-registered node present in node set");
         assert_eq!(
             node.staking_key,
-            PubKey::try_from(event.blsVk).unwrap().into()
+            BLSPubKey::from(BLSPubKey::try_from(event.blsVk).unwrap()).into()
         );
         assert_eq!(
             node.state_key,
@@ -2230,7 +2230,7 @@ mod test {
         let mut node = validator_registered_event(rand::thread_rng());
         node.metadataUri = "https://testmetadata.com".to_string();
         let block: BlockData = test_events(
-            &ConstMetadata::with_key(PubKey::try_from(node.blsVK).unwrap()),
+            &ConstMetadata::with_key(PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap())),
             [StakeTableV3Events::ValidatorRegisteredV2(node.clone())],
         )
         .await;
@@ -2239,7 +2239,7 @@ mod test {
             Some(NodeMetadata {
                 uri: node.metadataUri.parse().unwrap(),
                 content: Some(NodeMetadataContent {
-                    pub_key: PubKey::try_from(node.blsVK).unwrap(),
+                    pub_key: PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap()),
                     ..Default::default()
                 })
             })
@@ -2290,7 +2290,7 @@ mod test {
 
         let uri = "https://testmetadata.com";
         let block = test_events(
-            &ConstMetadata::with_key(PubKey::try_from(node.blsVK).unwrap()),
+            &ConstMetadata::with_key(PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap())),
             [
                 StakeTableV3Events::ValidatorRegisteredV2(node.clone()),
                 StakeTableV3Events::MetadataUriUpdated(MetadataUriUpdated {
@@ -2305,7 +2305,7 @@ mod test {
             Some(NodeMetadata {
                 uri: uri.parse().unwrap(),
                 content: Some(NodeMetadataContent {
-                    pub_key: PubKey::try_from(node.blsVK).unwrap(),
+                    pub_key: PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap()),
                     ..Default::default()
                 })
             })
@@ -2620,7 +2620,7 @@ mod test {
         // blocks, we will refresh the node's metadata, which gives us another chance to load it
         // successfully.
         let content = NodeMetadataContent {
-            pub_key: PubKey::try_from(node.blsVK).unwrap(),
+            pub_key: PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap()),
             name: Some("refreshed".into()),
             ..Default::default()
         };
@@ -2653,7 +2653,7 @@ mod test {
         let metadata_const = NodeMetadata {
             uri: "https://const-metadata.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
-                pub_key: make_node(1).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(1).staking_key).unwrap(),
                 name: Some("const".into()),
                 ..Default::default()
             }),
@@ -2661,7 +2661,7 @@ mod test {
         let metadata_fail = NodeMetadata {
             uri: "https://fail-metadata.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
-                pub_key: make_node(2).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(2).staking_key).unwrap(),
                 name: Some("fail".into()),
                 ..Default::default()
             }),
@@ -2670,14 +2670,14 @@ mod test {
             uri: "https://metadata-with-pub-key.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
                 name: Some("pub-key".into()),
-                pub_key: make_node(3).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(3).staking_key).unwrap(),
                 ..Default::default()
             }),
         };
         let metadata_change = NodeMetadata {
             uri: "https://change-metadata.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
-                pub_key: make_node(4).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(4).staking_key).unwrap(),
                 name: Some("change".into()),
                 ..Default::default()
             }),
@@ -2722,7 +2722,7 @@ mod test {
             (
                 metadata_pub_key.uri,
                 Some(NodeMetadataContent {
-                    pub_key: make_node(100).staking_key.try_into().unwrap(),
+                    pub_key: PubKey::try_from(&make_node(100).staking_key).unwrap(),
                     ..metadata_pub_key.content.clone().unwrap()
                 }),
             ),
@@ -2751,7 +2751,7 @@ mod test {
         let before = NodeMetadata {
             uri: "https://before.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
-                pub_key: make_node(0).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(0).staking_key).unwrap(),
                 name: Some("before".to_string()),
                 ..Default::default()
             }),
@@ -2759,7 +2759,7 @@ mod test {
         let after = NodeMetadata {
             uri: "https://after.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
-                pub_key: make_node(0).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(0).staking_key).unwrap(),
                 name: Some("after".to_string()),
                 ..Default::default()
             }),

@@ -26,7 +26,6 @@ use alloy::{
     },
     rpc::types::TransactionReceipt,
     signers::local::PrivateKeySigner,
-    sol_types::SolValue,
 };
 use async_lock::RwLockReadGuard;
 use espresso_contract_deployer::{
@@ -45,9 +44,11 @@ use hotshot_contract_adapter::{
     },
     stake_table::{StateSignatureSol, sign_address_bls, sign_address_schnorr},
 };
-use hotshot_state_prover::v1::mock_ledger::STAKE_TABLE_CAPACITY_FOR_TEST;
+use hotshot_state_prover::v3::mock_ledger::STAKE_TABLE_CAPACITY_FOR_TEST;
 use hotshot_types::{
-    light_client::StateKeyPair, signature_key::BLSKeyPair, traits::signature_key::SignatureKey,
+    light_client::StateKeyPair,
+    signature_key::{BLSKeyPair, BLSPubKey},
+    traits::signature_key::SignatureKey,
     x25519,
 };
 use pretty_assertions::assert_eq;
@@ -665,11 +666,10 @@ pub fn validator_registered_event_with_account(
     account: Address,
 ) -> ValidatorRegisteredV2 {
     let index = rng.next_u64();
-    let (bls_vk, bls_sk) = PubKey::generated_from_seed_indexed(Default::default(), index);
+    let (bls_vk, bls_sk) = BLSPubKey::generated_from_seed_indexed(Default::default(), index);
     let schnorr_key_pair = StateKeyPair::generate_from_seed_indexed(Default::default(), index);
 
-    let auth_msg = account.abi_encode();
-    let bls_sig = PubKey::sign(&bls_sk, &auth_msg).unwrap();
+    let bls_sig = sign_address_bls(&BLSKeyPair::from(bls_sk.bls().clone()), account);
     let schnorr_sig = sign_address_schnorr(&schnorr_key_pair, account);
 
     let commission = rng.gen_range(0..COMMISSION_BASIS_POINTS);
