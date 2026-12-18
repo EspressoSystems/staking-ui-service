@@ -19,10 +19,12 @@ use hotshot_contract_adapter::{
     sol_types::{
         RewardClaim::RewardClaimEvents,
         StakeTableV3::{StakeTableV3Events, ValidatorRegistered},
+        StakeTableV4::{ConsensusKeysUpdatedV4, SlhDsaKeyUpdated, ValidatorRegisteredV4},
     },
-    stake_table::StakeTableSolError,
+    stake_table::{SlhDsaKeyBytes, StakeTableSolError},
 };
-use hotshot_types::{light_client::StateVerKey, signature_key::BLSPubKey};
+use hotshot_types::{light_client::StateVerKey, signature_key::BLSPubKey, slh_dsa::SlhDsaPubKey};
+use serde::Serialize;
 use tokio::time::sleep;
 use tracing::instrument;
 
@@ -1000,7 +1002,86 @@ impl Snapshot {
                 }
                 _ => (vec![], vec![]),
             },
+            L1Event::StakeTableV4(ev) => {
+                let diffs = self
+                    .handle_stake_table_v4_event(metadata_fetcher, ev)
+                    .await
+                    .map(|node| FullNodeSetDiff::NodeUpdate(Arc::new(node)))
+                    .into_iter()
+                    .collect();
+                (diffs, vec![])
+            }
         }
+    }
+
+    /// Handle an event that only the StakeTable V4 contract emits.
+    ///
+    /// Returns the node's new entry, or [`None`] if the event changes no node. These events never
+    /// change a wallet.
+    async fn handle_stake_table_v4_event(
+        &self,
+        metadata_fetcher: &impl MetadataFetcher,
+        event: &StakeTableV4OnlyEvent,
+    ) -> Option<NodeSetEntry> {
+        match event {
+            StakeTableV4OnlyEvent::ValidatorRegistered(ev) => {
+                // Both proofs are checked before either decides, so that an SLH-DSA verifier
+                // failure stops the service whatever the Schnorr proof.
+                let schnorr = ev.authenticate_schnorr();
+                let slh_dsa = verified(
+                    "ValidatorRegisteredV4",
+                    ev.account,
+                    ev.authenticate_slh_dsa(),
+                );
+                let state_key = verified("ValidatorRegisteredV4", ev.account, schnorr)?;
+                let staking_key = slh_dsa_staking_key(slh_dsa?);
+
+                let mut node = node_set_entry(ev.account, ev.commission, staking_key, state_key);
+                node.metadata = metadata_fetcher
+                    .fetch_infallible_authenticated(&ev.metadataUri, &node.staking_key)
+                    .await;
+                Some(node)
+            }
+            StakeTableV4OnlyEvent::SlhDsaKeyUpdated(ev) => {
+                let key = verified("SlhDsaKeyUpdated", ev.validator, ev.authenticate())?;
+                let node = self.v4_update_target("SlhDsaKeyUpdated", ev.validator)?;
+                // A validator with a BLS key keeps it as its staking key.
+                if !has_slh_dsa_staking_key(node) {
+                    return None;
+                }
+                Some(NodeSetEntry {
+                    staking_key: slh_dsa_staking_key(key).into(),
+                    ..node.clone()
+                })
+            }
+            StakeTableV4OnlyEvent::ConsensusKeysUpdated(ev) => {
+                let (state_key, key) =
+                    verified("ConsensusKeysUpdatedV4", ev.account, ev.authenticate())?;
+                let node = self.v4_update_target("ConsensusKeysUpdatedV4", ev.account)?;
+                let staking_key = if has_slh_dsa_staking_key(node) {
+                    slh_dsa_staking_key(key).into()
+                } else {
+                    node.staking_key.clone()
+                };
+                Some(NodeSetEntry {
+                    staking_key,
+                    state_key: state_key.into(),
+                    ..node.clone()
+                })
+            }
+        }
+    }
+
+    /// The node a V4 key update names, or [`None`] if the node set does not hold it.
+    ///
+    /// Unlike for the V1 to V3 events, a missing node is not a sign of a bug: the node set leaves
+    /// out a V4 registration with an invalid proof, and its validator can still update its keys.
+    fn v4_update_target(&self, event: &str, account: Address) -> Option<&NodeSetEntry> {
+        let node = self.node_set.get(&account);
+        if node.is_none() {
+            tracing::warn!(%account, "got {event} event for a validator not in the node set");
+        }
+        node
     }
 
     /// Refresh metadata sourced from third party URIs.
@@ -1262,6 +1343,32 @@ pub enum L1Event {
 
     /// An event emitted by the stake table contract.
     StakeTable(Arc<StakeTableV3Events>),
+
+    /// An event that only the StakeTable V4 contract emits.
+    StakeTableV4(Arc<StakeTableV4OnlyEvent>),
+}
+
+/// An event that only the StakeTable V4 contract emits.
+///
+/// Every other event of a V4 contract is also emitted by V1 to V3 contracts and decodes as
+/// [`StakeTableV3Events`], whose V2 and V3 event types carry the signature checks.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub enum StakeTableV4OnlyEvent {
+    ValidatorRegistered(ValidatorRegisteredV4),
+    SlhDsaKeyUpdated(SlhDsaKeyUpdated),
+    ConsensusKeysUpdated(ConsensusKeysUpdatedV4),
+}
+
+// Names the event and its validator only: a V4 event carries a 17,088-byte SLH-DSA signature.
+impl fmt::Debug for StakeTableV4OnlyEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, account) = match self {
+            Self::ValidatorRegistered(e) => ("ValidatorRegisteredV4", e.account),
+            Self::SlhDsaKeyUpdated(e) => ("SlhDsaKeyUpdated", e.validator),
+            Self::ConsensusKeysUpdated(e) => ("ConsensusKeysUpdatedV4", e.account),
+        };
+        write!(f, "{name}({account})")
+    }
 }
 
 // The generated sol event enums no longer derive `Debug`, but they do implement `Serialize`, so
@@ -1281,6 +1388,7 @@ impl fmt::Debug for L1Event {
                     serde_json::to_string(e).unwrap_or_default()
                 )
             }
+            Self::StakeTableV4(e) => write!(f, "StakeTableV4({e:?})"),
         }
     }
 }
@@ -1294,6 +1402,12 @@ impl From<RewardClaimEvents> for L1Event {
 impl From<StakeTableV3Events> for L1Event {
     fn from(event: StakeTableV3Events) -> Self {
         Self::StakeTable(Arc::new(event))
+    }
+}
+
+impl From<StakeTableV4OnlyEvent> for L1Event {
+    fn from(event: StakeTableV4OnlyEvent) -> Self {
+        Self::StakeTableV4(Arc::new(event))
     }
 }
 
@@ -1314,6 +1428,35 @@ fn node_set_entry(
         stake: ESPTokenAmount::ZERO,
         metadata: None,
     }
+}
+
+/// The keys a V4 event proves, or [`None`] if a proof is invalid.
+///
+/// # Panics
+///
+/// If the SLH-DSA verifier did not run. That says nothing about the event, and ignoring the event
+/// would leave the node set wrong for good; the restarted service replays the block.
+fn verified<T>(event: &str, account: Address, proof: Result<T, StakeTableSolError>) -> Option<T> {
+    match proof {
+        Ok(keys) => Some(keys),
+        Err(StakeTableSolError::SlhDsaInternal(err)) => {
+            panic!("could not check the SLH-DSA proof of {event} for {account}: {err:#}")
+        }
+        Err(err) => {
+            tracing::warn!(%account, "got invalid {event} event: {err:#}");
+            None
+        }
+    }
+}
+
+/// The staking key of a validator named by its SLH-DSA key.
+fn slh_dsa_staking_key(key: SlhDsaKeyBytes) -> PubKey {
+    SlhDsaPubKey::from(key).into()
+}
+
+/// Whether `node` is named by its SLH-DSA key, because it has no BLS key.
+fn has_slh_dsa_staking_key(node: &NodeSetEntry) -> bool {
+    node.staking_key.tag() == SlhDsaPubKey::TAG
 }
 
 impl TryFrom<&ValidatorRegistered> for NodeSetEntry {

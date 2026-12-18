@@ -5,20 +5,21 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::{
     Error, Result,
     error::{ResultExt, ensure},
-    input::l1::{L1BlockSnapshot, L1Event, decaf},
+    input::l1::{L1BlockSnapshot, L1Event, StakeTableV4OnlyEvent, decaf},
     types::common::{Address, ESPTokenAmount, L1BlockId, Timestamp},
 };
 use alloy::{
     eips::{BlockId, BlockNumberOrTag},
-    primitives::{address, utils::format_ether},
+    primitives::{LogData, address, utils::format_ether},
     providers::Provider,
     rpc::types::{Filter, Log},
-    sol_types::SolEventInterface,
+    sol_types::{SolEvent, SolEventInterface},
 };
 use hotshot_contract_adapter::sol_types::{
     EspToken,
     RewardClaim::RewardClaimEvents,
     StakeTableV3::{self, StakeTableV3Events},
+    StakeTableV4::{ConsensusKeysUpdatedV4, SlhDsaKeyUpdated, ValidatorRegisteredV4},
 };
 use tracing::instrument;
 
@@ -292,16 +293,18 @@ pub(super) async fn get_events(
 
         // Try to decode stake table event
         if log.address() == stake_table_address {
-            let event = StakeTableV3Events::decode_raw_log(log.topics(), &log.data().data)
-                .unwrap_or_else(|e| {
-                    // This is a panic, not an error, as it should be impossible to successfully
-                    // retrieve an event from the stake table address but not be able to decode it.
-                    panic!(
-                        "failed to decode event from stake table {stake_table_address}, tx {:?}: {e:#}",
-                        log.transaction_hash
-                    );
-                });
-            events_for_block.push(L1Event::StakeTable(Arc::new(event)));
+            let event = decode_stake_table_log(log.data()).unwrap_or_else(|e| {
+                // This is a panic, not an error: skipping an event of the stake table would leave
+                // the node set wrong for good. A new contract version needs a release of this
+                // service that decodes its events.
+                panic!(
+                    "failed to decode event from stake table {stake_table_address}, tx {:?}, \
+                     topic0 {:?}: {e:#}",
+                    log.transaction_hash,
+                    log.topic0(),
+                );
+            });
+            events_for_block.push(event);
             continue;
         }
 
@@ -327,6 +330,24 @@ pub(super) async fn get_events(
     }
 
     Ok(events)
+}
+
+/// Decode a log of the stake table contract, of any contract version V1 to V4.
+///
+/// The three events only StakeTable V4 emits decode as [`StakeTableV4OnlyEvent`]. Every other
+/// event decodes as [`StakeTableV3Events`], whose V2 and V3 event types carry the signature checks.
+pub(super) fn decode_stake_table_log(log: &LogData) -> alloy::sol_types::Result<L1Event> {
+    let topic0 = log.topics().first();
+    let event = if topic0 == Some(&ValidatorRegisteredV4::SIGNATURE_HASH) {
+        StakeTableV4OnlyEvent::ValidatorRegistered(ValidatorRegisteredV4::decode_log_data(log)?)
+    } else if topic0 == Some(&SlhDsaKeyUpdated::SIGNATURE_HASH) {
+        StakeTableV4OnlyEvent::SlhDsaKeyUpdated(SlhDsaKeyUpdated::decode_log_data(log)?)
+    } else if topic0 == Some(&ConsensusKeysUpdatedV4::SIGNATURE_HASH) {
+        StakeTableV4OnlyEvent::ConsensusKeysUpdated(ConsensusKeysUpdatedV4::decode_log_data(log)?)
+    } else {
+        return Ok(StakeTableV3Events::decode_raw_log(log.topics(), &log.data)?.into());
+    };
+    Ok(event.into())
 }
 
 #[cfg(test)]
