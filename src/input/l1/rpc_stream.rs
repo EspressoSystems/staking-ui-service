@@ -956,7 +956,7 @@ mod tests {
 
             for event in &block_input.events {
                 match event {
-                    L1Event::StakeTable(_) => {
+                    L1Event::StakeTable(_) | L1Event::StakeTableV4(_) => {
                         found_stake_event = true;
                         break 'outer;
                     }
@@ -1031,7 +1031,8 @@ mod tests {
                             }
                         }
                     }
-                    L1Event::Reward(_) => {}
+                    // The test deploys StakeTable V3, which emits no V4 events.
+                    L1Event::Reward(_) | L1Event::StakeTableV4(_) => {}
                 }
             }
         }
@@ -1123,7 +1124,8 @@ mod tests {
                             tracing::info!(%event, "skipping irrelevant contract event");
                         }
                     }
-                    L1Event::Reward(_) => {}
+                    // The test deploys StakeTable V3, which emits no V4 events.
+                    L1Event::Reward(_) | L1Event::StakeTableV4(_) => {}
                 }
             }
         }

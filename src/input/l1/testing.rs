@@ -26,7 +26,6 @@ use alloy::{
     },
     rpc::types::TransactionReceipt,
     signers::local::PrivateKeySigner,
-    sol_types::SolValue,
 };
 use async_lock::RwLockReadGuard;
 use espresso_contract_deployer::{
@@ -45,9 +44,11 @@ use hotshot_contract_adapter::{
     },
     stake_table::{StateSignatureSol, sign_address_bls, sign_address_schnorr},
 };
-use hotshot_state_prover::v1::mock_ledger::STAKE_TABLE_CAPACITY_FOR_TEST;
+use hotshot_state_prover::v3::mock_ledger::STAKE_TABLE_CAPACITY_FOR_TEST;
 use hotshot_types::{
-    light_client::StateKeyPair, signature_key::BLSKeyPair, traits::signature_key::SignatureKey,
+    light_client::StateKeyPair,
+    signature_key::{BLSKeyPair, BLSPubKey},
+    traits::signature_key::SignatureKey,
     x25519,
 };
 use pretty_assertions::assert_eq;
@@ -57,6 +58,11 @@ use tide_disco::{Error as _, StatusCode, Url};
 use tokio::{task::spawn, time::sleep};
 
 use super::*;
+
+use espresso_types::testing::{TestValidator, register_v4, slh_dsa_key_bytes};
+use hotshot_contract_adapter::sol_types::StakeTableV4;
+use hotshot_types::slh_dsa::{SlhDsaPrivKey, SlhDsaPubKey};
+use tagged_base64::TaggedBase64;
 
 /// Easy-setup storage that just uses memory.
 #[derive(Clone, Debug, Default)]
@@ -665,11 +671,10 @@ pub fn validator_registered_event_with_account(
     account: Address,
 ) -> ValidatorRegisteredV2 {
     let index = rng.next_u64();
-    let (bls_vk, bls_sk) = PubKey::generated_from_seed_indexed(Default::default(), index);
+    let (bls_vk, bls_sk) = BLSPubKey::generated_from_seed_indexed(Default::default(), index);
     let schnorr_key_pair = StateKeyPair::generate_from_seed_indexed(Default::default(), index);
 
-    let auth_msg = account.abi_encode();
-    let bls_sig = PubKey::sign(&bls_sk, &auth_msg).unwrap();
+    let bls_sig = sign_address_bls(&BLSKeyPair::from(bls_sk.bls().clone()), account);
     let schnorr_sig = sign_address_schnorr(&schnorr_key_pair, account);
 
     let commission = rng.gen_range(0..COMMISSION_BASIS_POINTS);
@@ -1622,8 +1627,85 @@ pub fn assert_events_eq(l: &L1Event, r: &L1Event) {
         (L1Event::Reward(l), L1Event::Reward(r)) => {
             assert_eq!(l, r);
         }
+        (L1Event::StakeTableV4(l), L1Event::StakeTableV4(r)) => {
+            assert_eq!(l, r);
+        }
         (l, r) => {
-            panic!("Reward event mismatched with stake table event:\n{l:#?}\n{r:#?}");
+            panic!("mismatched event kinds:\n{l:#?}\n{r:#?}");
         }
     }
+}
+
+impl ContractDeployment {
+    /// Upgrade the stake table proxy from V3 to StakeTableV4, as its owner.
+    ///
+    /// The owner must be the first account of the dev mnemonic, as with
+    /// [`DeploymentConfig::default`].
+    pub async fn upgrade_stake_table_to_v4(&self) -> Result<TransactionReceipt> {
+        let provider = ProviderBuilder::new()
+            .wallet(EthereumWallet::from(build_signer(DEV_MNEMONIC, 0)))
+            .connect_http(self.rpc_url.clone());
+        ensure!(
+            provider.default_signer_address() == self.admin,
+            Error::internal().context(format!(
+                "the stake table owner {} is not the first dev account",
+                self.admin
+            ))
+        );
+
+        let implementation = StakeTableV4::deploy(&provider).await.map_err(|err| {
+            Error::internal().context(format!("Failed to deploy StakeTableV4: {err}"))
+        })?;
+        let proxy = StakeTableV4::new(self.stake_table_addr, &provider);
+        let initialize = proxy.initializeV4().calldata().clone();
+        let receipt = proxy
+            .upgradeToAndCall(*implementation.address(), initialize)
+            .send()
+            .await
+            .map_err(|err| {
+                Error::internal().context(format!("Failed to upgrade to StakeTableV4: {err}"))
+            })?
+            .get_receipt()
+            .await
+            .map_err(|err| {
+                Error::internal().context(format!("Failed to upgrade to StakeTableV4: {err}"))
+            })?;
+        ensure!(
+            receipt.status(),
+            Error::internal().context(format!("StakeTableV4 upgrade reverted: {receipt:?}"))
+        );
+
+        let version = proxy.getVersion().call().await.map_err(|err| {
+            Error::internal().context(format!("Failed to read the stake table version: {err}"))
+        })?;
+        ensure!(
+            version.majorVersion == 4,
+            Error::internal().context(format!(
+                "stake table at major version {} after the V4 upgrade",
+                version.majorVersion
+            ))
+        );
+        Ok(receipt)
+    }
+}
+
+/// The `staking_key` of a node whose consensus key is the SLH-DSA key `key`.
+pub fn slh_dsa_staking_key(key: &SlhDsaPrivKey) -> TaggedBase64 {
+    TaggedBase64::from(SlhDsaPubKey::from(slh_dsa_key_bytes(key)))
+}
+
+/// The `state_key` of a node whose Schnorr key is the one of `validator`.
+pub fn schnorr_state_key(validator: &TestValidator) -> TaggedBase64 {
+    StateVerKey::try_from(validator.schnorr_vk).unwrap().into()
+}
+
+/// A valid StakeTableV4 registration of a random validator, without a metadata URI.
+///
+/// Returns the validator's keys, its SLH-DSA key and the registration.
+pub fn validator_registered_v4_event() -> (TestValidator, SlhDsaPrivKey, ValidatorRegisteredV4) {
+    let validator = TestValidator::random();
+    let slh_dsa_key = SlhDsaPrivKey::generate().unwrap();
+    let mut event = register_v4(&validator, &slh_dsa_key);
+    event.metadataUri = "".into();
+    (validator, slh_dsa_key, event)
 }

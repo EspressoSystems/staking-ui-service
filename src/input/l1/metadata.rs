@@ -355,8 +355,8 @@ mod test {
     use async_lock::RwLock;
     use espresso_types::PubKey;
     use futures::FutureExt;
-    use hotshot_query_service::metrics::PrometheusMetrics;
-    use hotshot_types::traits::{metrics::Metrics, signature_key::SignatureKey};
+    use hotshot_metrics::{Metrics, prometheus::PrometheusMetrics};
+    use hotshot_types::{signature_key::BLSPubKey, traits::signature_key::SignatureKey};
     use portpicker::pick_unused_port;
     use pretty_assertions::assert_eq;
     use tide_disco::{Error as _, StatusCode};
@@ -367,7 +367,8 @@ mod test {
 
     #[test_log::test]
     fn test_parse_prometheus_all_fields() {
-        let pub_key = PubKey::generated_from_seed_indexed(Default::default(), 42).0;
+        let pub_key =
+            PubKey::from(BLSPubKey::generated_from_seed_indexed(Default::default(), 42).0);
         let text = format!(
             r#"
         # HELP consensus_node node
@@ -423,7 +424,8 @@ mod test {
 
     #[test_log::test]
     fn test_parse_prometheus_no_fields() {
-        let pub_key = PubKey::generated_from_seed_indexed(Default::default(), 42).0;
+        let pub_key =
+            PubKey::from(BLSPubKey::generated_from_seed_indexed(Default::default(), 42).0);
         let text = format!(
             r#"
         # HELP consensus_l1_failovers failovers
@@ -475,7 +477,8 @@ mod test {
 
     #[test_log::test]
     fn test_parse_prometheus_invalid_urls() {
-        let pub_key = PubKey::generated_from_seed_indexed(Default::default(), 42).0;
+        let pub_key =
+            PubKey::from(BLSPubKey::generated_from_seed_indexed(Default::default(), 42).0);
         let text = format!(
             r#"
         consensus_node{{key={pub_key}}} 1
@@ -552,7 +555,8 @@ mod test {
 
     #[test_log::test(tokio::test)]
     async fn test_fetch_json() {
-        let pub_key = PubKey::generated_from_seed_indexed(Default::default(), 42).0;
+        let pub_key =
+            PubKey::from(BLSPubKey::generated_from_seed_indexed(Default::default(), 42).0);
         let expected = NodeMetadataContent {
             pub_key,
             name: Some("test".into()),
@@ -645,7 +649,7 @@ mod test {
             fetcher
                 .fetch_infallible_authenticated(
                     uri.as_ref(),
-                    &PubKey::generated_from_seed_indexed(Default::default(), 43)
+                    &BLSPubKey::generated_from_seed_indexed(Default::default(), 43)
                         .0
                         .into()
                 )
@@ -660,7 +664,8 @@ mod test {
 
     #[test_log::test(tokio::test)]
     async fn test_fetch_prometheus() {
-        let pub_key = PubKey::generated_from_seed_indexed(Default::default(), 42).0;
+        let pub_key =
+            PubKey::from(BLSPubKey::generated_from_seed_indexed(Default::default(), 42).0);
         let expected = NodeMetadataContent {
             pub_key,
             name: Some("test".into()),
@@ -796,7 +801,8 @@ mod test {
 
     #[test_log::test(tokio::test)]
     async fn test_metadata_parsing_different_content_type() {
-        let pub_key = PubKey::generated_from_seed_indexed(Default::default(), 42).0;
+        let pub_key =
+            PubKey::from(BLSPubKey::generated_from_seed_indexed(Default::default(), 42).0);
         let expected = NodeMetadataContent {
             pub_key,
             name: Some("test-node".into()),

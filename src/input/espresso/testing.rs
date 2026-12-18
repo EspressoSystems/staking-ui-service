@@ -27,7 +27,7 @@ use espresso_node::{
     testing::TestConfigBuilder,
 };
 use espresso_types::{
-    AuthenticatedValidatorMap, ChainConfig, Leaf2, NodeState, PubKey, SeqTypes, TEST_UPGRADE,
+    AuthenticatedValidatorMap, ChainConfig, Leaf2, NodeState, SeqTypes, TEST_UPGRADE,
     ValidatedState, traits::PersistenceOptions, v0_3::RegisteredValidator,
 };
 use futures::{Stream, StreamExt, stream};
@@ -36,6 +36,7 @@ use hotshot_types::{
     data::{EpochNumber, QuorumProposal2, QuorumProposalWrapper, ViewNumber},
     drb::DrbResult,
     light_client::StateVerKey,
+    signature_key::BLSPubKey,
     simple_certificate::QuorumCertificate2,
     traits::signature_key::{SignatureKey, StateSignatureKey},
     utils::{epoch_from_block_number, is_transition_block, transition_block_for_epoch},
@@ -102,7 +103,7 @@ impl EspressoClient for MockEspressoClient {
                 rng.fill_bytes(address_bytes.as_mut_slice());
                 let account = Address::from_word(address_bytes);
 
-                let stake_table_key = PubKey::generated_from_seed_indexed(seed, i).0;
+                let stake_table_key = BLSPubKey::generated_from_seed_indexed(seed, i).0;
                 let state_ver_key = StateVerKey::generated_from_seed_indexed(seed, i).0;
 
                 let stake = ESPTokenAmount::from(1);
@@ -117,6 +118,7 @@ impl EspressoClient for MockEspressoClient {
                     // Self-delegate.
                     delegators: [(account, stake)].into_iter().collect(),
                     authenticated: true,
+                    slh_dsa_key: None,
                 }
                 .try_into()
                 .unwrap();

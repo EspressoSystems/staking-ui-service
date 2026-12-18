@@ -19,10 +19,12 @@ use hotshot_contract_adapter::{
     sol_types::{
         RewardClaim::RewardClaimEvents,
         StakeTableV3::{StakeTableV3Events, ValidatorRegistered},
+        StakeTableV4::{ConsensusKeysUpdatedV4, SlhDsaKeyUpdated, ValidatorRegisteredV4},
     },
-    stake_table::StakeTableSolError,
+    stake_table::{SlhDsaKeyBytes, StakeTableSolError},
 };
-use hotshot_types::light_client::StateVerKey;
+use hotshot_types::{light_client::StateVerKey, signature_key::BLSPubKey, slh_dsa::SlhDsaPubKey};
+use serde::Serialize;
 use tokio::time::sleep;
 use tracing::instrument;
 
@@ -671,7 +673,7 @@ impl Snapshot {
                                 }
                             };
                             (
-                                node_set_entry(ev.account, ev.commission, bls, schnorr),
+                                node_set_entry(ev.account, ev.commission, bls.into(), schnorr),
                                 &ev.metadataUri,
                             )
                         }
@@ -686,7 +688,7 @@ impl Snapshot {
                                 }
                             };
                             (
-                                node_set_entry(ev.account, ev.commission, bls, schnorr),
+                                node_set_entry(ev.account, ev.commission, bls.into(), schnorr),
                                 &ev.metadataUri,
                             )
                         }
@@ -771,7 +773,7 @@ impl Snapshot {
                     (vec![node_diff], wallet_diffs)
                 }
                 StakeTableV3Events::ConsensusKeysUpdated(ev) => {
-                    let staking_key = match PubKey::try_from(ev.blsVK) {
+                    let staking_key = match BLSPubKey::try_from(ev.blsVK) {
                         Ok(key) => key,
                         Err(err) => {
                             tracing::warn!("got invalid ConsensusKeysUpdated bls key: {err:#}");
@@ -1000,7 +1002,86 @@ impl Snapshot {
                 }
                 _ => (vec![], vec![]),
             },
+            L1Event::StakeTableV4(ev) => {
+                let diffs = self
+                    .handle_stake_table_v4_event(metadata_fetcher, ev)
+                    .await
+                    .map(|node| FullNodeSetDiff::NodeUpdate(Arc::new(node)))
+                    .into_iter()
+                    .collect();
+                (diffs, vec![])
+            }
         }
+    }
+
+    /// Handle an event that only the StakeTable V4 contract emits.
+    ///
+    /// Returns the node's new entry, or [`None`] if the event changes no node. These events never
+    /// change a wallet.
+    async fn handle_stake_table_v4_event(
+        &self,
+        metadata_fetcher: &impl MetadataFetcher,
+        event: &StakeTableV4OnlyEvent,
+    ) -> Option<NodeSetEntry> {
+        match event {
+            StakeTableV4OnlyEvent::ValidatorRegistered(ev) => {
+                // Both proofs are checked before either decides, so that an SLH-DSA verifier
+                // failure stops the service whatever the Schnorr proof.
+                let schnorr = ev.authenticate_schnorr();
+                let slh_dsa = verified(
+                    "ValidatorRegisteredV4",
+                    ev.account,
+                    ev.authenticate_slh_dsa(),
+                );
+                let state_key = verified("ValidatorRegisteredV4", ev.account, schnorr)?;
+                let staking_key = slh_dsa_staking_key(slh_dsa?);
+
+                let mut node = node_set_entry(ev.account, ev.commission, staking_key, state_key);
+                node.metadata = metadata_fetcher
+                    .fetch_infallible_authenticated(&ev.metadataUri, &node.staking_key)
+                    .await;
+                Some(node)
+            }
+            StakeTableV4OnlyEvent::SlhDsaKeyUpdated(ev) => {
+                let key = verified("SlhDsaKeyUpdated", ev.validator, ev.authenticate())?;
+                let node = self.v4_update_target("SlhDsaKeyUpdated", ev.validator)?;
+                // A validator with a BLS key keeps it as its staking key.
+                if !has_slh_dsa_staking_key(node) {
+                    return None;
+                }
+                Some(NodeSetEntry {
+                    staking_key: slh_dsa_staking_key(key).into(),
+                    ..node.clone()
+                })
+            }
+            StakeTableV4OnlyEvent::ConsensusKeysUpdated(ev) => {
+                let (state_key, key) =
+                    verified("ConsensusKeysUpdatedV4", ev.account, ev.authenticate())?;
+                let node = self.v4_update_target("ConsensusKeysUpdatedV4", ev.account)?;
+                let staking_key = if has_slh_dsa_staking_key(node) {
+                    slh_dsa_staking_key(key).into()
+                } else {
+                    node.staking_key.clone()
+                };
+                Some(NodeSetEntry {
+                    staking_key,
+                    state_key: state_key.into(),
+                    ..node.clone()
+                })
+            }
+        }
+    }
+
+    /// The node a V4 key update names, or [`None`] if the node set does not hold it.
+    ///
+    /// Unlike for the V1 to V3 events, a missing node is not a sign of a bug: the node set leaves
+    /// out a V4 registration with an invalid proof, and its validator can still update its keys.
+    fn v4_update_target(&self, event: &str, account: Address) -> Option<&NodeSetEntry> {
+        let node = self.node_set.get(&account);
+        if node.is_none() {
+            tracing::warn!(%account, "got {event} event for a validator not in the node set");
+        }
+        node
     }
 
     /// Refresh metadata sourced from third party URIs.
@@ -1262,6 +1343,32 @@ pub enum L1Event {
 
     /// An event emitted by the stake table contract.
     StakeTable(Arc<StakeTableV3Events>),
+
+    /// An event that only the StakeTable V4 contract emits.
+    StakeTableV4(Arc<StakeTableV4OnlyEvent>),
+}
+
+/// An event that only the StakeTable V4 contract emits.
+///
+/// Every other event of a V4 contract is also emitted by V1 to V3 contracts and decodes as
+/// [`StakeTableV3Events`], whose V2 and V3 event types carry the signature checks.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub enum StakeTableV4OnlyEvent {
+    ValidatorRegistered(ValidatorRegisteredV4),
+    SlhDsaKeyUpdated(SlhDsaKeyUpdated),
+    ConsensusKeysUpdated(ConsensusKeysUpdatedV4),
+}
+
+// Names the event and its validator only: a V4 event carries a 17,088-byte SLH-DSA signature.
+impl fmt::Debug for StakeTableV4OnlyEvent {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (name, account) = match self {
+            Self::ValidatorRegistered(e) => ("ValidatorRegisteredV4", e.account),
+            Self::SlhDsaKeyUpdated(e) => ("SlhDsaKeyUpdated", e.validator),
+            Self::ConsensusKeysUpdated(e) => ("ConsensusKeysUpdatedV4", e.account),
+        };
+        write!(f, "{name}({account})")
+    }
 }
 
 // The generated sol event enums no longer derive `Debug`, but they do implement `Serialize`, so
@@ -1281,6 +1388,7 @@ impl fmt::Debug for L1Event {
                     serde_json::to_string(e).unwrap_or_default()
                 )
             }
+            Self::StakeTableV4(e) => write!(f, "StakeTableV4({e:?})"),
         }
     }
 }
@@ -1294,6 +1402,12 @@ impl From<RewardClaimEvents> for L1Event {
 impl From<StakeTableV3Events> for L1Event {
     fn from(event: StakeTableV3Events) -> Self {
         Self::StakeTable(Arc::new(event))
+    }
+}
+
+impl From<StakeTableV4OnlyEvent> for L1Event {
+    fn from(event: StakeTableV4OnlyEvent) -> Self {
+        Self::StakeTableV4(Arc::new(event))
     }
 }
 
@@ -1316,6 +1430,35 @@ fn node_set_entry(
     }
 }
 
+/// The keys a V4 event proves, or [`None`] if a proof is invalid.
+///
+/// # Panics
+///
+/// If the SLH-DSA verifier did not run. That says nothing about the event, and ignoring the event
+/// would leave the node set wrong for good; the restarted service replays the block.
+fn verified<T>(event: &str, account: Address, proof: Result<T, StakeTableSolError>) -> Option<T> {
+    match proof {
+        Ok(keys) => Some(keys),
+        Err(StakeTableSolError::SlhDsaInternal(err)) => {
+            panic!("could not check the SLH-DSA proof of {event} for {account}: {err:#}")
+        }
+        Err(err) => {
+            tracing::warn!(%account, "got invalid {event} event: {err:#}");
+            None
+        }
+    }
+}
+
+/// The staking key of a validator named by its SLH-DSA key.
+fn slh_dsa_staking_key(key: SlhDsaKeyBytes) -> PubKey {
+    SlhDsaPubKey::from(key).into()
+}
+
+/// Whether `node` is named by its SLH-DSA key, because it has no BLS key.
+fn has_slh_dsa_staking_key(node: &NodeSetEntry) -> bool {
+    node.staking_key.tag() == SlhDsaPubKey::TAG
+}
+
 impl TryFrom<&ValidatorRegistered> for NodeSetEntry {
     type Error = StakeTableSolError;
 
@@ -1323,7 +1466,7 @@ impl TryFrom<&ValidatorRegistered> for NodeSetEntry {
         Ok(node_set_entry(
             e.account,
             e.commission,
-            PubKey::try_from(e.blsVk)?,
+            BLSPubKey::try_from(e.blsVk)?.into(),
             StateVerKey::try_from(e.schnorrVk)?,
         ))
     }
@@ -1404,12 +1547,16 @@ mod test {
         types::common::{Address, NodeMetadataContent},
     };
     use alloy::primitives::{FixedBytes, U256};
-    use espresso_types::{RegisteredValidatorMap, StakeTableState, v0_3::StakeTableEvent};
+    use espresso_types::{
+        StakeTableState,
+        v0_3::{AuthenticatedValidator, StakeTableEvent},
+    };
     use hotshot_contract_adapter::sol_types::StakeTableV3::{
         Delegated, ExitEscrowPeriodUpdated, MetadataUriUpdated, P2pAddrUpdated, Undelegated,
         ValidatorExit, ValidatorExitClaimed, ValidatorRegisteredV2, WithdrawalClaimed,
         X25519KeyUpdated,
     };
+    use hotshot_types::traits::signature_key::SchemeId;
     use pretty_assertions::assert_eq;
     use reqwest::Url;
     use tide_disco::{Error as _, StatusCode};
@@ -1427,6 +1574,14 @@ mod test {
         types::common::{Delegation, Ratio},
     };
     use rand::{SeedableRng, rngs::StdRng};
+
+    use crate::input::l1::testing::{
+        schnorr_state_key, slh_dsa_staking_key, validator_registered_v4_event,
+    };
+    use espresso_types::testing::{
+        TestValidator, key_update_v4, slh_dsa_key_bytes, slh_dsa_key_update, slh_dsa_proof,
+    };
+    use hotshot_types::slh_dsa::{SlhDsaPrivKey, SlhDsaPubKey};
 
     /// Generate a test [`State`] from a list of L1 blocks.
     fn from_blocks<S: Default, M: Default>(
@@ -1452,11 +1607,13 @@ mod test {
     /// used by consensus.
     fn check_stake_table_consistency(nodes: &NodeSet, stake_table: &StakeTableState) {
         tracing::debug!("checking state consistency");
-        let validators: RegisteredValidatorMap = stake_table
+        // The node set holds the validators the node can take into a stake table: authenticated,
+        // with a Schnorr key and a BLS or an SLH-DSA key.
+        let validators: HashMap<Address, AuthenticatedValidator<BLSPubKey>> = stake_table
             .validators()
-            .clone()
-            .into_iter()
-            .filter(|(_, v)| v.authenticated)
+            .values()
+            .filter_map(|v| AuthenticatedValidator::try_from(v).ok())
+            .map(|v| (v.account, v))
             .collect();
         assert_eq!(validators.len(), nodes.len());
         for node in nodes.values() {
@@ -1467,7 +1624,11 @@ mod test {
                 Ratio::new(validator.commission.into(), 10_000),
             );
             assert_eq!(node.stake, validator.stake);
-            assert_eq!(node.staking_key, validator.stake_table_key.unwrap().into());
+            let staking_key = validator
+                .consensus_key(SchemeId::Bls)
+                .or_else(|| validator.consensus_key(SchemeId::SlhDsa))
+                .unwrap();
+            assert_eq!(node.staking_key, staking_key.into());
         }
     }
 
@@ -1651,7 +1812,7 @@ mod test {
         assert_eq!(node.address, event.account);
         assert_eq!(
             node.staking_key,
-            PubKey::try_from(event.blsVK).unwrap().into()
+            BLSPubKey::from(BLSPubKey::try_from(event.blsVK).unwrap()).into()
         );
         assert_eq!(
             node.state_key,
@@ -1699,7 +1860,7 @@ mod test {
             .expect("V2-registered node present in node set");
         assert_eq!(
             node.staking_key,
-            PubKey::try_from(event.blsVK).unwrap().into()
+            BLSPubKey::from(BLSPubKey::try_from(event.blsVK).unwrap()).into()
         );
         assert_eq!(
             node.state_key,
@@ -1732,7 +1893,7 @@ mod test {
             .expect("V1-registered node present in node set");
         assert_eq!(
             node.staking_key,
-            PubKey::try_from(event.blsVk).unwrap().into()
+            BLSPubKey::from(BLSPubKey::try_from(event.blsVk).unwrap()).into()
         );
         assert_eq!(
             node.state_key,
@@ -2094,12 +2255,13 @@ mod test {
     /// * if an event is invalid, the state is not modified and no updates are recorded.
     async fn test_events(
         metadata_fetcher: &impl MetadataFetcher,
-        events: impl IntoIterator<Item = StakeTableV3Events>,
+        events: impl IntoIterator<Item = impl Into<L1Event>>,
     ) -> BlockData {
         let mut curr = BlockData::empty(0);
         let mut stake_table = StakeTableState::default();
 
         for (i, event) in events.into_iter().enumerate() {
+            let event: L1Event = event.into();
             let number = i as u64 + 1;
             let next = curr
                 .next(
@@ -2113,7 +2275,7 @@ mod test {
             let node_set_update = next.node_set_update.as_ref().unwrap();
             let wallets_update = next.wallets_update.as_ref().unwrap();
 
-            if let Ok(stake_table_event) = StakeTableEvent::try_from(event) {
+            if let Some(stake_table_event) = node_stake_table_event(&event) {
                 // This event affects the stake table. Check consistency between `next` and the
                 // consensus protocol's [`StakeTableState`].
                 if !matches!(stake_table.apply_event(stake_table_event), Ok(Ok(_))) {
@@ -2129,6 +2291,19 @@ mod test {
         }
 
         curr
+    }
+
+    /// The event the Espresso node applies to its stake table for `event`, if any.
+    fn node_stake_table_event(event: &L1Event) -> Option<StakeTableEvent> {
+        match event {
+            L1Event::StakeTable(ev) => StakeTableEvent::try_from(ev.as_ref().clone()).ok(),
+            L1Event::StakeTableV4(ev) => Some(match ev.as_ref().clone() {
+                StakeTableV4OnlyEvent::ValidatorRegistered(e) => e.into(),
+                StakeTableV4OnlyEvent::SlhDsaKeyUpdated(e) => e.into(),
+                StakeTableV4OnlyEvent::ConsensusKeysUpdated(e) => e.into(),
+            }),
+            L1Event::Reward(_) => None,
+        }
     }
 
     #[test_log::test(tokio::test)]
@@ -2230,7 +2405,7 @@ mod test {
         let mut node = validator_registered_event(rand::thread_rng());
         node.metadataUri = "https://testmetadata.com".to_string();
         let block: BlockData = test_events(
-            &ConstMetadata::with_key(PubKey::try_from(node.blsVK).unwrap()),
+            &ConstMetadata::with_key(PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap())),
             [StakeTableV3Events::ValidatorRegisteredV2(node.clone())],
         )
         .await;
@@ -2239,7 +2414,7 @@ mod test {
             Some(NodeMetadata {
                 uri: node.metadataUri.parse().unwrap(),
                 content: Some(NodeMetadataContent {
-                    pub_key: PubKey::try_from(node.blsVK).unwrap(),
+                    pub_key: PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap()),
                     ..Default::default()
                 })
             })
@@ -2290,7 +2465,7 @@ mod test {
 
         let uri = "https://testmetadata.com";
         let block = test_events(
-            &ConstMetadata::with_key(PubKey::try_from(node.blsVK).unwrap()),
+            &ConstMetadata::with_key(PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap())),
             [
                 StakeTableV3Events::ValidatorRegisteredV2(node.clone()),
                 StakeTableV3Events::MetadataUriUpdated(MetadataUriUpdated {
@@ -2305,7 +2480,7 @@ mod test {
             Some(NodeMetadata {
                 uri: uri.parse().unwrap(),
                 content: Some(NodeMetadataContent {
-                    pub_key: PubKey::try_from(node.blsVK).unwrap(),
+                    pub_key: PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap()),
                     ..Default::default()
                 })
             })
@@ -2620,7 +2795,7 @@ mod test {
         // blocks, we will refresh the node's metadata, which gives us another chance to load it
         // successfully.
         let content = NodeMetadataContent {
-            pub_key: PubKey::try_from(node.blsVK).unwrap(),
+            pub_key: PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap()),
             name: Some("refreshed".into()),
             ..Default::default()
         };
@@ -2653,7 +2828,7 @@ mod test {
         let metadata_const = NodeMetadata {
             uri: "https://const-metadata.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
-                pub_key: make_node(1).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(1).staking_key).unwrap(),
                 name: Some("const".into()),
                 ..Default::default()
             }),
@@ -2661,7 +2836,7 @@ mod test {
         let metadata_fail = NodeMetadata {
             uri: "https://fail-metadata.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
-                pub_key: make_node(2).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(2).staking_key).unwrap(),
                 name: Some("fail".into()),
                 ..Default::default()
             }),
@@ -2670,14 +2845,14 @@ mod test {
             uri: "https://metadata-with-pub-key.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
                 name: Some("pub-key".into()),
-                pub_key: make_node(3).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(3).staking_key).unwrap(),
                 ..Default::default()
             }),
         };
         let metadata_change = NodeMetadata {
             uri: "https://change-metadata.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
-                pub_key: make_node(4).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(4).staking_key).unwrap(),
                 name: Some("change".into()),
                 ..Default::default()
             }),
@@ -2722,7 +2897,7 @@ mod test {
             (
                 metadata_pub_key.uri,
                 Some(NodeMetadataContent {
-                    pub_key: make_node(100).staking_key.try_into().unwrap(),
+                    pub_key: PubKey::try_from(&make_node(100).staking_key).unwrap(),
                     ..metadata_pub_key.content.clone().unwrap()
                 }),
             ),
@@ -2751,7 +2926,7 @@ mod test {
         let before = NodeMetadata {
             uri: "https://before.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
-                pub_key: make_node(0).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(0).staking_key).unwrap(),
                 name: Some("before".to_string()),
                 ..Default::default()
             }),
@@ -2759,7 +2934,7 @@ mod test {
         let after = NodeMetadata {
             uri: "https://after.com".parse().unwrap(),
             content: Some(NodeMetadataContent {
-                pub_key: make_node(0).staking_key.try_into().unwrap(),
+                pub_key: PubKey::try_from(&make_node(0).staking_key).unwrap(),
                 name: Some("after".to_string()),
                 ..Default::default()
             }),
@@ -2801,5 +2976,451 @@ mod test {
                 ..node
             }))]
         );
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_registration_valid() {
+        let (validator, slh_dsa_key, event) = validator_registered_v4_event();
+        let block = test_events(
+            &NoMetadata,
+            [StakeTableV4OnlyEvent::ValidatorRegistered(event.clone())],
+        )
+        .await;
+
+        // A V4 validator has no BLS key: its SLH-DSA key is its staking key.
+        let expected = NodeSetEntry {
+            address: event.account,
+            staking_key: slh_dsa_staking_key(&slh_dsa_key),
+            state_key: schnorr_state_key(&validator),
+            stake: ESPTokenAmount::ZERO,
+            commission: Ratio::new(event.commission.into(), COMMISSION_BASIS_POINTS.into()),
+            metadata: None,
+        };
+        assert_eq!(expected.staking_key.tag(), "SLH_DSA_SHA2_128F_VER_KEY");
+        assert_eq!(block.state.node_set.len(), 1);
+        assert_eq!(block.state.node_set[&event.account], expected);
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
+        );
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_registration_invalid_schnorr() {
+        let (_, _, mut event) = validator_registered_v4_event();
+
+        // A proof of another Schnorr key, for another account.
+        event.schnorrSig = TestValidator::random().schnorr_sig;
+
+        let block = test_events(
+            &NoMetadata,
+            [StakeTableV4OnlyEvent::ValidatorRegistered(event)],
+        )
+        .await;
+        assert!(block.state.node_set.is_empty());
+        assert!(block.node_set_update.unwrap().is_empty());
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_registration_invalid_slh_dsa() {
+        let (_, _, mut event) = validator_registered_v4_event();
+
+        // A proof of another SLH-DSA key, for the same account.
+        event.slhDsaSig = slh_dsa_proof(&SlhDsaPrivKey::generate().unwrap(), event.account);
+
+        let block = test_events(
+            &NoMetadata,
+            [StakeTableV4OnlyEvent::ValidatorRegistered(event)],
+        )
+        .await;
+        assert!(block.state.node_set.is_empty());
+        assert!(block.node_set_update.unwrap().is_empty());
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_registration_with_metadata() {
+        let (_, slh_dsa_key, mut event) = validator_registered_v4_event();
+        event.metadataUri = "https://testmetadata.com".to_string();
+
+        // Metadata naming the validator's SLH-DSA key is authentic.
+        let pub_key = PubKey::from(SlhDsaPubKey::from(slh_dsa_key_bytes(&slh_dsa_key)));
+        let block = test_events(
+            &ConstMetadata::with_key(pub_key),
+            [StakeTableV4OnlyEvent::ValidatorRegistered(event.clone())],
+        )
+        .await;
+
+        let node = block.state.node_set[&event.account].clone();
+        assert_eq!(
+            node.metadata,
+            Some(NodeMetadata {
+                uri: event.metadataUri.parse().unwrap(),
+                content: Some(NodeMetadataContent {
+                    pub_key,
+                    ..Default::default()
+                })
+            })
+        );
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(node))]
+        );
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_registration_with_metadata_wrong_pub_key() {
+        let (validator, _, mut event) = validator_registered_v4_event();
+        event.metadataUri = "https://testmetadata.com".to_string();
+
+        // Metadata naming the validator's BLS key, which it did not register, or another SLH-DSA
+        // key, is not authentic. As for a V2 registration, the URI is kept and the content
+        // dropped.
+        let other_keys = [
+            PubKey::from(BLSPubKey::try_from(validator.bls_vk).unwrap()),
+            PubKey::from(SlhDsaPrivKey::generate().unwrap().public_key()),
+        ];
+        for pub_key in other_keys {
+            tracing::info!(%pub_key, "metadata naming another key");
+            let block = test_events(
+                &ConstMetadata::with_key(pub_key),
+                [StakeTableV4OnlyEvent::ValidatorRegistered(event.clone())],
+            )
+            .await;
+            assert_eq!(
+                block.state.node_set[&event.account].metadata,
+                Some(NodeMetadata {
+                    uri: event.metadataUri.parse().unwrap(),
+                    content: None
+                })
+            );
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_delegate_undelegate() {
+        let (_, _, event) = validator_registered_v4_event();
+        let validator = event.account;
+        let delegator = Address::random();
+        let registered = L1Event::from(StakeTableV4OnlyEvent::ValidatorRegistered(event));
+        let delegated = L1Event::from(StakeTableV3Events::Delegated(Delegated {
+            delegator,
+            validator,
+            amount: U256::from(1000),
+        }));
+        let undelegated = L1Event::from(StakeTableV3Events::Undelegated(Undelegated {
+            delegator,
+            validator,
+            amount: U256::from(400),
+        }));
+
+        // Delegate.
+        let block = test_events(&NoMetadata, [registered.clone(), delegated.clone()]).await;
+        let node = block.state.node_set[&validator].clone();
+        assert_eq!(node.stake, U256::from(1000));
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(node))]
+        );
+        let delegation = Delegation {
+            delegator,
+            node: validator,
+            amount: U256::from(1000),
+        };
+        let wallet = block.state.wallets.get(&delegator).unwrap();
+        assert_eq!(wallet.nodes.get(&validator), Some(&delegation));
+        assert_eq!(
+            block.wallets_update.unwrap(),
+            BTreeMap::from([(delegator, vec![WalletDiff::DelegatedToNode(delegation)])])
+        );
+
+        // Undelegate part of it.
+        let block = test_events(&NoMetadata, [registered, delegated, undelegated]).await;
+        let node = block.state.node_set[&validator].clone();
+        assert_eq!(node.stake, U256::from(600));
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(node))]
+        );
+        let wallet = block.state.wallets.get(&delegator).unwrap();
+        assert_eq!(
+            wallet.nodes.get(&validator).unwrap().amount,
+            U256::from(600)
+        );
+        assert_eq!(
+            wallet.pending_undelegations.get(&validator).unwrap().amount,
+            U256::from(400)
+        );
+        assert_eq!(block.wallets_update.unwrap()[&delegator].len(), 1);
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_slh_dsa_key_updated_unknown_validator() {
+        let (_, _, event) = validator_registered_v4_event();
+        let registered = L1Event::from(StakeTableV4OnlyEvent::ValidatorRegistered(event));
+        let update = L1Event::from(StakeTableV4OnlyEvent::SlhDsaKeyUpdated(slh_dsa_key_update(
+            Address::random(),
+            &SlhDsaPrivKey::generate().unwrap(),
+        )));
+
+        let before = test_events(&NoMetadata, [registered.clone()]).await;
+        let block = test_events(&NoMetadata, [registered, update]).await;
+        assert_eq!(block.state.node_set, before.state.node_set);
+        assert!(block.node_set_update.unwrap().is_empty());
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_slh_dsa_key_updated_invalid_proof() {
+        let (_, slh_dsa_key, event) = validator_registered_v4_event();
+        let account = event.account;
+
+        // A proof of another key than the new one.
+        let mut update = slh_dsa_key_update(account, &SlhDsaPrivKey::generate().unwrap());
+        update.slhDsaSig = slh_dsa_proof(&SlhDsaPrivKey::generate().unwrap(), account);
+
+        let block = test_events(
+            &NoMetadata,
+            [
+                StakeTableV4OnlyEvent::ValidatorRegistered(event),
+                StakeTableV4OnlyEvent::SlhDsaKeyUpdated(update),
+            ],
+        )
+        .await;
+        assert_eq!(
+            block.state.node_set[&account].staking_key,
+            slh_dsa_staking_key(&slh_dsa_key)
+        );
+        assert!(block.node_set_update.unwrap().is_empty());
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_slh_dsa_key_updated_bls_validator() {
+        let mut node = validator_registered_event(rand::thread_rng());
+        node.metadataUri = "".into();
+        let update = slh_dsa_key_update(node.account, &SlhDsaPrivKey::generate().unwrap());
+
+        // A validator with a BLS key keeps it as its staking key.
+        let block = test_events(
+            &NoMetadata,
+            [
+                L1Event::from(StakeTableV3Events::ValidatorRegisteredV2(node.clone())),
+                L1Event::from(StakeTableV4OnlyEvent::SlhDsaKeyUpdated(update)),
+            ],
+        )
+        .await;
+        assert_eq!(
+            block.state.node_set[&node.account],
+            NodeSetEntry::from_event_no_metadata(&node)
+        );
+        assert!(block.node_set_update.unwrap().is_empty());
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_slh_dsa_key_updated_slh_dsa_validator() {
+        let (_, slh_dsa_key, mut event) = validator_registered_v4_event();
+        event.metadataUri = "https://testmetadata.com".to_string();
+        let account = event.account;
+        let fetcher = ConstMetadata::with_key(PubKey::from(SlhDsaPubKey::from(slh_dsa_key_bytes(
+            &slh_dsa_key,
+        ))));
+        let registered = L1Event::from(StakeTableV4OnlyEvent::ValidatorRegistered(event));
+        let delegated = L1Event::from(StakeTableV3Events::Delegated(Delegated {
+            delegator: Address::random(),
+            validator: account,
+            amount: U256::from(1000),
+        }));
+        let new_key = SlhDsaPrivKey::generate().unwrap();
+        let update = L1Event::from(StakeTableV4OnlyEvent::SlhDsaKeyUpdated(slh_dsa_key_update(
+            account, &new_key,
+        )));
+
+        let before = test_events(&fetcher, [registered.clone(), delegated.clone()]).await;
+        let before = before.state.node_set[&account].clone();
+        assert_eq!(before.stake, U256::from(1000));
+        assert!(before.metadata.as_ref().unwrap().content.is_some());
+
+        // Only the staking key changes.
+        let block = test_events(&fetcher, [registered, delegated, update]).await;
+        let expected = NodeSetEntry {
+            staking_key: slh_dsa_staking_key(&new_key),
+            ..before
+        };
+        assert_eq!(block.state.node_set[&account], expected);
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
+        );
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_consensus_keys_updated_unknown_validator() {
+        let (_, _, event) = validator_registered_v4_event();
+        let registered = L1Event::from(StakeTableV4OnlyEvent::ValidatorRegistered(event));
+        let update = L1Event::from(StakeTableV4OnlyEvent::ConsensusKeysUpdated(key_update_v4(
+            &TestValidator::random(),
+            &SlhDsaPrivKey::generate().unwrap(),
+        )));
+
+        let before = test_events(&NoMetadata, [registered.clone()]).await;
+        let block = test_events(&NoMetadata, [registered, update]).await;
+        assert_eq!(block.state.node_set, before.state.node_set);
+        assert!(block.node_set_update.unwrap().is_empty());
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_consensus_keys_updated_invalid_schnorr() {
+        let (validator, slh_dsa_key, event) = validator_registered_v4_event();
+        let account = event.account;
+
+        // A proof of another Schnorr key, for another account.
+        let mut update = key_update_v4(
+            &validator.randomize_keys(),
+            &SlhDsaPrivKey::generate().unwrap(),
+        );
+        update.schnorrSig = TestValidator::random().schnorr_sig;
+
+        let block = test_events(
+            &NoMetadata,
+            [
+                StakeTableV4OnlyEvent::ValidatorRegistered(event),
+                StakeTableV4OnlyEvent::ConsensusKeysUpdated(update),
+            ],
+        )
+        .await;
+        let node = &block.state.node_set[&account];
+        assert_eq!(node.staking_key, slh_dsa_staking_key(&slh_dsa_key));
+        assert_eq!(node.state_key, schnorr_state_key(&validator));
+        assert!(block.node_set_update.unwrap().is_empty());
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_consensus_keys_updated_invalid_slh_dsa() {
+        let (validator, slh_dsa_key, event) = validator_registered_v4_event();
+        let account = event.account;
+
+        // A proof of another SLH-DSA key than the new one.
+        let mut update = key_update_v4(
+            &validator.randomize_keys(),
+            &SlhDsaPrivKey::generate().unwrap(),
+        );
+        update.slhDsaSig = slh_dsa_proof(&SlhDsaPrivKey::generate().unwrap(), account);
+
+        let block = test_events(
+            &NoMetadata,
+            [
+                StakeTableV4OnlyEvent::ValidatorRegistered(event),
+                StakeTableV4OnlyEvent::ConsensusKeysUpdated(update),
+            ],
+        )
+        .await;
+        let node = &block.state.node_set[&account];
+        assert_eq!(node.staking_key, slh_dsa_staking_key(&slh_dsa_key));
+        assert_eq!(node.state_key, schnorr_state_key(&validator));
+        assert!(block.node_set_update.unwrap().is_empty());
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_consensus_keys_updated_bls_validator() {
+        let mut node = validator_registered_event(rand::thread_rng());
+        node.metadataUri = "".into();
+        let new_keys = TestValidator::random_update_keys(node.account, node.commission);
+        let update = key_update_v4(&new_keys, &SlhDsaPrivKey::generate().unwrap());
+
+        // The Schnorr key changes. The BLS key stays the staking key.
+        let block = test_events(
+            &NoMetadata,
+            [
+                L1Event::from(StakeTableV3Events::ValidatorRegisteredV2(node.clone())),
+                L1Event::from(StakeTableV4OnlyEvent::ConsensusKeysUpdated(update)),
+            ],
+        )
+        .await;
+        let expected = NodeSetEntry {
+            state_key: schnorr_state_key(&new_keys),
+            ..NodeSetEntry::from_event_no_metadata(&node)
+        };
+        assert_eq!(block.state.node_set[&node.account], expected);
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
+        );
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_v4_consensus_keys_updated_slh_dsa_validator() {
+        let (validator, slh_dsa_key, mut event) = validator_registered_v4_event();
+        event.metadataUri = "https://testmetadata.com".to_string();
+        let account = event.account;
+        let fetcher = ConstMetadata::with_key(PubKey::from(SlhDsaPubKey::from(slh_dsa_key_bytes(
+            &slh_dsa_key,
+        ))));
+        let registered = L1Event::from(StakeTableV4OnlyEvent::ValidatorRegistered(event));
+        let delegated = L1Event::from(StakeTableV3Events::Delegated(Delegated {
+            delegator: Address::random(),
+            validator: account,
+            amount: U256::from(1000),
+        }));
+        let new_keys = validator.randomize_keys();
+        let new_key = SlhDsaPrivKey::generate().unwrap();
+        let update = L1Event::from(StakeTableV4OnlyEvent::ConsensusKeysUpdated(key_update_v4(
+            &new_keys, &new_key,
+        )));
+
+        let before = test_events(&fetcher, [registered.clone(), delegated.clone()]).await;
+        let before = before.state.node_set[&account].clone();
+        assert_eq!(before.stake, U256::from(1000));
+        assert!(before.metadata.as_ref().unwrap().content.is_some());
+
+        // Both keys change.
+        let block = test_events(&fetcher, [registered, delegated, update]).await;
+        let expected = NodeSetEntry {
+            staking_key: slh_dsa_staking_key(&new_key),
+            state_key: schnorr_state_key(&new_keys),
+            ..before
+        };
+        assert_eq!(block.state.node_set[&account], expected);
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
+        );
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test]
+    fn test_v4_event_debug_is_short() {
+        let (validator, _, registration) = validator_registered_v4_event();
+        assert_eq!(registration.slhDsaSig.len(), 17_088);
+        let events = [
+            StakeTableV4OnlyEvent::ValidatorRegistered(registration),
+            StakeTableV4OnlyEvent::SlhDsaKeyUpdated(slh_dsa_key_update(
+                validator.account,
+                &SlhDsaPrivKey::generate().unwrap(),
+            )),
+            StakeTableV4OnlyEvent::ConsensusKeysUpdated(key_update_v4(
+                &validator.randomize_keys(),
+                &SlhDsaPrivKey::generate().unwrap(),
+            )),
+        ];
+
+        let account = alloy::hex::encode(validator.account);
+        for event in events {
+            let output = format!("{:?}", L1Event::from(event));
+            tracing::info!(%output, "Debug output");
+            assert!(output.len() < 500, "Debug output of {} bytes", output.len());
+            assert!(
+                output.to_lowercase().contains(&account),
+                "Debug output {output} does not name {account}"
+            );
+        }
     }
 }

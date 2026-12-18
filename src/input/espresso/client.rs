@@ -308,7 +308,7 @@ impl QueryServiceClient {
                 leaf.height()
             ))
         })?;
-        Ok((leaf.leaf().clone(), signers.1.clone()))
+        Ok((leaf.leaf().clone(), signers.signer_bits().to_bitvec()))
     }
 }
 
