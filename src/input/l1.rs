@@ -22,7 +22,7 @@ use hotshot_contract_adapter::{
     },
     stake_table::StakeTableSolError,
 };
-use hotshot_types::light_client::StateVerKey;
+use hotshot_types::{light_client::StateVerKey, signature_key::BLSPubKey};
 use tokio::time::sleep;
 use tracing::instrument;
 
@@ -671,7 +671,7 @@ impl Snapshot {
                                 }
                             };
                             (
-                                node_set_entry(ev.account, ev.commission, bls, schnorr),
+                                node_set_entry(ev.account, ev.commission, bls.into(), schnorr),
                                 &ev.metadataUri,
                             )
                         }
@@ -686,7 +686,7 @@ impl Snapshot {
                                 }
                             };
                             (
-                                node_set_entry(ev.account, ev.commission, bls, schnorr),
+                                node_set_entry(ev.account, ev.commission, bls.into(), schnorr),
                                 &ev.metadataUri,
                             )
                         }
@@ -771,7 +771,7 @@ impl Snapshot {
                     (vec![node_diff], wallet_diffs)
                 }
                 StakeTableV3Events::ConsensusKeysUpdated(ev) => {
-                    let staking_key = match PubKey::try_from(ev.blsVK) {
+                    let staking_key = match BLSPubKey::try_from(ev.blsVK) {
                         Ok(key) => key,
                         Err(err) => {
                             tracing::warn!("got invalid ConsensusKeysUpdated bls key: {err:#}");
@@ -1323,7 +1323,7 @@ impl TryFrom<&ValidatorRegistered> for NodeSetEntry {
         Ok(node_set_entry(
             e.account,
             e.commission,
-            PubKey::try_from(e.blsVk)?,
+            BLSPubKey::try_from(e.blsVk)?.into(),
             StateVerKey::try_from(e.schnorrVk)?,
         ))
     }

@@ -2,12 +2,12 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use hotshot_query_service::metrics::{
+use hotshot_metrics::prometheus::{
     MetricsError, PrometheusMetrics as QueryServicePrometheusMetrics,
 };
 use prometheus::{Encoder, Gauge, IntGaugeVec, Opts, Registry, TextEncoder};
 
-/// Adapts hotshot-query-service's `PrometheusMetrics`, whose `export` is inherent, to the
+/// Adapts hotshot-metrics' `PrometheusMetrics`, whose `export` is inherent, to the
 /// `tide_disco::metrics::Metrics` bound of `Api::metrics`.
 #[derive(Clone)]
 pub struct QueryServiceMetrics(pub QueryServicePrometheusMetrics);

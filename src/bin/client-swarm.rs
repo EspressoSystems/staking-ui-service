@@ -18,8 +18,9 @@ use futures::{
     future::{Either, join_all},
     pin_mut, stream,
 };
-use hotshot_query_service::metrics::PrometheusMetrics;
-use hotshot_types::traits::metrics::{Counter, CounterFamily, Gauge, Histogram, Metrics as _};
+use hotshot_metrics::{
+    Counter, CounterFamily, Gauge, Histogram, Metrics as _, prometheus::PrometheusMetrics,
+};
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::de::DeserializeOwned;
 use staking_ui_service::{

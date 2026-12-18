@@ -17,8 +17,9 @@ use hotshot_types::{
         DrbResult,
         election::{RandomizedCommittee, generate_stake_cdf, select_randomized_leader},
     },
+    signature_key::BLSPubKey,
     stake_table::StakeTableEntry,
-    traits::block_contents::BlockHeader,
+    traits::{block_contents::BlockHeader, signature_key::SchemeId},
     utils::{epoch_from_block_number, transition_block_for_epoch},
 };
 use tokio::time::sleep;
@@ -520,7 +521,7 @@ struct EpochState {
     node_index: HashMap<PubKey, usize>,
 
     /// The full validator information for each active node
-    validators: Vec<AuthenticatedValidator<PubKey>>,
+    validators: Vec<AuthenticatedValidator<BLSPubKey>>,
 }
 
 impl EpochState {
@@ -531,30 +532,40 @@ impl EpochState {
         drb_result: DrbResult,
         block_reward: ESPTokenAmount,
         apr: Ratio,
-    ) -> Self {
+    ) -> Result<Self> {
         // Get active node addresses.
         let active_nodes = nodes.keys().copied().collect::<Vec<_>>();
         let validators: Vec<_> = nodes.values().cloned().collect();
 
-        // Index active nodes by staking key. `AuthenticatedValidator` guarantees a
-        // consensus key is present, so `stake_table_key()` never panics here.
-        let node_index = nodes
-            .values()
-            .enumerate()
-            .map(|(i, node)| (*node.stake_table_key(), i))
-            .collect();
+        // Name each active node by its BLS key, the key of every stake table below protocol
+        // version 0.8 (`SLH_DSA_VERSION`). Below 0.8 an active node always has one.
+        let keys = validators
+            .iter()
+            .map(|node| {
+                node.consensus_key(SchemeId::Bls).ok_or_else(|| {
+                    Error::internal().context(format!(
+                        "active node {} of epoch {number} has no BLS key",
+                        node.account
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        // Index active nodes by staking key.
+        let node_index = keys.iter().enumerate().map(|(i, key)| (*key, i)).collect();
 
         // Pre-process a randomized committee for leader election.
-        let entries = nodes
-            .values()
-            .map(|node| StakeTableEntry {
-                stake_key: *node.stake_table_key(),
+        let entries = keys
+            .iter()
+            .zip(&validators)
+            .map(|(key, node)| StakeTableEntry {
+                stake_key: *key,
                 stake_amount: node.stake,
             })
             .collect();
         let committee = generate_stake_cdf(entries, drb_result);
 
-        Self {
+        Ok(Self {
             number,
             block_reward,
             apr,
@@ -562,7 +573,7 @@ impl EpochState {
             active_nodes,
             node_index,
             validators,
-        }
+        })
     }
 
     /// Fetch the state for an epoch from an Espresso query service.
@@ -615,7 +626,7 @@ impl EpochState {
             .apr_for_epoch(epoch, total_staked)
             .await
             .map_err(|err| err.context("fetching APR for epoch"))?;
-        let state = Self::new(epoch, stake_table, drb_result, block_reward, apr);
+        let state = Self::new(epoch, stake_table, drb_result, block_reward, apr)?;
 
         Ok(state)
     }
