@@ -877,6 +877,13 @@ mod test {
     use tide_disco::Error;
     use tokio::task::spawn;
 
+    use espresso_types::{testing::slh_dsa_key_bytes, v0_3::RegisteredValidator};
+    use hotshot_types::{
+        light_client::StateVerKey,
+        slh_dsa::SlhDsaPrivKey,
+        traits::signature_key::{SignatureKey, StateSignatureKey},
+    };
+
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn test_handle_leaf_node_stats() {
         let mut espresso = MockEspressoClient::new(3).await;
@@ -1823,5 +1830,66 @@ mod test {
         let (block, update, rewards) = state.leaf_effects(leaf, signers).await?;
         let mut state = RwLockUpgradableReadGuard::upgrade(state).await;
         state.apply_effects(block, update, rewards).await
+    }
+
+    /// Below protocol 0.8 every active validator has a BLS key, the key the epoch's leader
+    /// election names it by. An epoch with an active validator that has only an SLH-DSA key is
+    /// an error, not a panic.
+    #[test_log::test]
+    fn test_epoch_state_active_validator_without_bls_key() {
+        // An active validator, with a BLS key or not, and an SLH-DSA key.
+        let active_validator = |index: u64, bls: bool| {
+            let mut account = [0; 20];
+            account[..8].copy_from_slice(&index.to_le_bytes());
+            let account = Address::from(account);
+            let stake = ESPTokenAmount::from(1);
+            let validator: AuthenticatedValidator<BLSPubKey> = RegisteredValidator {
+                account,
+                stake_table_key: bls
+                    .then(|| BLSPubKey::generated_from_seed_indexed(Default::default(), index).0),
+                state_ver_key: Some(
+                    StateVerKey::generated_from_seed_indexed(Default::default(), index).0,
+                ),
+                stake,
+                commission: 0,
+                delegators: [(account, stake)].into_iter().collect(),
+                authenticated: true,
+                x25519_key: None,
+                p2p_addr: None,
+                slh_dsa_key: Some(slh_dsa_key_bytes(&SlhDsaPrivKey::generate().unwrap())),
+            }
+            .try_into()
+            .unwrap();
+            (account, validator)
+        };
+
+        let epoch = 3;
+        let new = |nodes: AuthenticatedValidatorMap| {
+            EpochState::new(
+                epoch,
+                nodes,
+                fake_drb_result(epoch),
+                ESPTokenAmount::from(1),
+                Ratio::new(1, 10),
+            )
+        };
+
+        // Validators with a BLS key and an SLH-DSA key make an epoch.
+        let with_bls = [active_validator(0, true), active_validator(1, true)];
+        let state = new(with_bls.iter().cloned().collect()).unwrap();
+        assert_eq!(
+            state.active_nodes,
+            with_bls
+                .iter()
+                .map(|(account, _)| *account)
+                .collect::<Vec<_>>()
+        );
+
+        // One validator with only an SLH-DSA key makes it an error.
+        let nodes = with_bls
+            .into_iter()
+            .chain([active_validator(2, false)])
+            .collect();
+        assert!(new(nodes).is_err());
     }
 }

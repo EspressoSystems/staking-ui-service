@@ -1076,6 +1076,9 @@ mod tests {
     use hotshot_types::{signature_key::BLSPubKey, traits::signature_key::BuilderSignatureKey};
     use im::ordmap;
 
+    use espresso_types::PubKey;
+    use hotshot_types::slh_dsa::SlhDsaPrivKey;
+
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
@@ -2299,5 +2302,53 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(snapshot.node_set[&node.address].metadata, Some(metadata));
+    }
+
+    /// A validator registered through StakeTable V4 has an SLH-DSA key as its staking key, and its
+    /// metadata names that key. Both are stored and loaded back unchanged.
+    #[test_log::test(tokio::test)]
+    async fn test_node_slh_dsa_staking_key() {
+        let temp_dir = TempDir::new().unwrap();
+        let db_path = temp_dir.path().join("test.db");
+        let options = PersistenceOptions {
+            path: db_path,
+            max_connections: 5,
+        };
+        let mut persistence = Persistence::new(&options).await.unwrap();
+
+        let pub_key = PubKey::from(SlhDsaPrivKey::generate().unwrap().public_key());
+        let node = NodeSetEntry {
+            staking_key: pub_key.into(),
+            metadata: Some(NodeMetadata {
+                uri: "https://www.espressosys.com/metadata/".parse().unwrap(),
+                content: Some(NodeMetadataContent {
+                    pub_key,
+                    name: Some("post-quantum".into()),
+                    ..Default::default()
+                }),
+            }),
+            ..make_node(0)
+        };
+        assert_eq!(node.staking_key.tag(), "SLH_DSA_SHA2_128F_VER_KEY");
+
+        persistence
+            .save_genesis(Snapshot::empty(block_snapshot(0)))
+            .await
+            .unwrap();
+        persistence
+            .apply_updates(vec![Update {
+                block: block_snapshot(1),
+                node_set_diffs: vec![FullNodeSetDiff::NodeUpdate(Arc::new(node.clone()))],
+                wallet_diffs: Default::default(),
+            }])
+            .await
+            .unwrap();
+
+        let snapshot = persistence
+            .load_finalized_snapshot()
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.node_set[&node.address], node);
     }
 }

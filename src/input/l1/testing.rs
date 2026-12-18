@@ -59,6 +59,11 @@ use tokio::{task::spawn, time::sleep};
 
 use super::*;
 
+use espresso_types::testing::{TestValidator, register_v4, slh_dsa_key_bytes};
+use hotshot_contract_adapter::sol_types::StakeTableV4;
+use hotshot_types::slh_dsa::{SlhDsaPrivKey, SlhDsaPubKey};
+use tagged_base64::TaggedBase64;
+
 /// Easy-setup storage that just uses memory.
 #[derive(Clone, Debug, Default)]
 pub struct MemoryStorage {
@@ -1629,4 +1634,78 @@ pub fn assert_events_eq(l: &L1Event, r: &L1Event) {
             panic!("mismatched event kinds:\n{l:#?}\n{r:#?}");
         }
     }
+}
+
+impl ContractDeployment {
+    /// Upgrade the stake table proxy from V3 to StakeTableV4, as its owner.
+    ///
+    /// The owner must be the first account of the dev mnemonic, as with
+    /// [`DeploymentConfig::default`].
+    pub async fn upgrade_stake_table_to_v4(&self) -> Result<TransactionReceipt> {
+        let provider = ProviderBuilder::new()
+            .wallet(EthereumWallet::from(build_signer(DEV_MNEMONIC, 0)))
+            .connect_http(self.rpc_url.clone());
+        ensure!(
+            provider.default_signer_address() == self.admin,
+            Error::internal().context(format!(
+                "the stake table owner {} is not the first dev account",
+                self.admin
+            ))
+        );
+
+        let implementation = StakeTableV4::deploy(&provider).await.map_err(|err| {
+            Error::internal().context(format!("Failed to deploy StakeTableV4: {err}"))
+        })?;
+        let proxy = StakeTableV4::new(self.stake_table_addr, &provider);
+        let initialize = proxy.initializeV4().calldata().clone();
+        let receipt = proxy
+            .upgradeToAndCall(*implementation.address(), initialize)
+            .send()
+            .await
+            .map_err(|err| {
+                Error::internal().context(format!("Failed to upgrade to StakeTableV4: {err}"))
+            })?
+            .get_receipt()
+            .await
+            .map_err(|err| {
+                Error::internal().context(format!("Failed to upgrade to StakeTableV4: {err}"))
+            })?;
+        ensure!(
+            receipt.status(),
+            Error::internal().context(format!("StakeTableV4 upgrade reverted: {receipt:?}"))
+        );
+
+        let version = proxy.getVersion().call().await.map_err(|err| {
+            Error::internal().context(format!("Failed to read the stake table version: {err}"))
+        })?;
+        ensure!(
+            version.majorVersion == 4,
+            Error::internal().context(format!(
+                "stake table at major version {} after the V4 upgrade",
+                version.majorVersion
+            ))
+        );
+        Ok(receipt)
+    }
+}
+
+/// The `staking_key` of a node whose consensus key is the SLH-DSA key `key`.
+pub fn slh_dsa_staking_key(key: &SlhDsaPrivKey) -> TaggedBase64 {
+    TaggedBase64::from(SlhDsaPubKey::from(slh_dsa_key_bytes(key)))
+}
+
+/// The `state_key` of a node whose Schnorr key is the one of `validator`.
+pub fn schnorr_state_key(validator: &TestValidator) -> TaggedBase64 {
+    StateVerKey::try_from(validator.schnorr_vk).unwrap().into()
+}
+
+/// A valid StakeTableV4 registration of a random validator, without a metadata URI.
+///
+/// Returns the validator's keys, its SLH-DSA key and the registration.
+pub fn validator_registered_v4_event() -> (TestValidator, SlhDsaPrivKey, ValidatorRegisteredV4) {
+    let validator = TestValidator::random();
+    let slh_dsa_key = SlhDsaPrivKey::generate().unwrap();
+    let mut event = register_v4(&validator, &slh_dsa_key);
+    event.metadataUri = "".into();
+    (validator, slh_dsa_key, event)
 }
