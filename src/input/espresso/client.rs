@@ -12,7 +12,12 @@ use futures::{
     stream::{self, BoxStream},
 };
 use hotshot_query_service::{availability::LeafQueryData, types::HeightIndexed};
-use hotshot_types::utils::{epoch_from_block_number, root_block_in_epoch};
+use hotshot_types::{
+    PeerConfig,
+    epoch_membership::stake_table_scheme,
+    traits::signature_key::SchemeId,
+    utils::{epoch_from_block_number, root_block_in_epoch},
+};
 use surf_disco::{Client, ContentType, Url};
 use tokio::time::{sleep, timeout};
 use tracing::instrument;
@@ -383,6 +388,17 @@ impl EspressoClient for QueryServiceClient {
             ))
         );
         Ok(nodes)
+    }
+
+    #[instrument(skip(self))]
+    async fn epoch_scheme(&self, epoch: u64) -> Result<SchemeId> {
+        // The node's own stake table for the epoch, named by the keys it elects leaders by.
+        let stake_table: Vec<PeerConfig<SeqTypes>> = self
+            .client_json
+            .get(&format!("node/stake-table/{epoch}"))
+            .send()
+            .await?;
+        Ok(stake_table_scheme(stake_table.iter()))
     }
 
     #[instrument(skip(self))]

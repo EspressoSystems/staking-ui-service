@@ -19,7 +19,10 @@ use hotshot_types::{
     },
     signature_key::BLSPubKey,
     stake_table::StakeTableEntry,
-    traits::{block_contents::BlockHeader, signature_key::SchemeId},
+    traits::{
+        block_contents::BlockHeader,
+        signature_key::{SchemeId, SignatureKey},
+    },
     utils::{epoch_from_block_number, transition_block_for_epoch},
 };
 use tokio::time::sleep;
@@ -529,6 +532,7 @@ impl EpochState {
     fn new(
         number: u64,
         nodes: AuthenticatedValidatorMap,
+        scheme: SchemeId,
         drb_result: DrbResult,
         block_reward: ESPTokenAmount,
         apr: Ratio,
@@ -537,14 +541,14 @@ impl EpochState {
         let active_nodes = nodes.keys().copied().collect::<Vec<_>>();
         let validators: Vec<_> = nodes.values().cloned().collect();
 
-        // Name each active node by its BLS key, the key of every stake table below protocol
-        // version 0.8 (`SLH_DSA_VERSION`). Below 0.8 an active node always has one.
+        // Name each active node by its key of the epoch's scheme, as the node does. Selection
+        // guarantees one, so a missing key means the stake table and the scheme do not match.
         let keys = validators
             .iter()
             .map(|node| {
-                node.consensus_key(SchemeId::Bls).ok_or_else(|| {
+                node.consensus_key(scheme).ok_or_else(|| {
                     Error::internal().context(format!(
-                        "active node {} of epoch {number} has no BLS key",
+                        "validator {:#x} of epoch {number} has no {scheme:?} key",
                         node.account
                     ))
                 })
@@ -558,10 +562,7 @@ impl EpochState {
         let entries = keys
             .iter()
             .zip(&validators)
-            .map(|(key, node)| StakeTableEntry {
-                stake_key: *key,
-                stake_amount: node.stake,
-            })
+            .map(|(key, node)| key.stake_table_entry(node.stake))
             .collect();
         let committee = generate_stake_cdf(entries, drb_result);
 
@@ -626,7 +627,11 @@ impl EpochState {
             .apr_for_epoch(epoch, total_staked)
             .await
             .map_err(|err| err.context("fetching APR for epoch"))?;
-        let state = Self::new(epoch, stake_table, drb_result, block_reward, apr)?;
+        let scheme = espresso
+            .epoch_scheme(epoch)
+            .await
+            .map_err(|err| err.context("fetching the key scheme of the stake table"))?;
+        let state = Self::new(epoch, stake_table, scheme, drb_result, block_reward, apr)?;
 
         Ok(state)
     }
@@ -838,6 +843,10 @@ pub trait EspressoClient: Clone + Send + Sync {
         &self,
         epoch: u64,
     ) -> impl Send + Future<Output = Result<AuthenticatedValidatorMap>>;
+
+    /// The signature scheme of the keys that name the validators of `epoch`'s stake table, as the
+    /// node reports it: BLS below protocol 0.8, SLH-DSA from 0.8.
+    fn epoch_scheme(&self, epoch: u64) -> impl Send + Future<Output = Result<SchemeId>>;
 
     /// Fetch or calculate the rewards APR for the requested epoch.
     fn apr_for_epoch(
