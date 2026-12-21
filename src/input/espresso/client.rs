@@ -579,6 +579,34 @@ mod test {
     }
 
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn test_epoch_scheme() {
+        let port = pick_unused_port().expect("No ports free");
+        let (mut network, _, _storage) = start_pos_network(port).await;
+
+        let opt = QueryServiceOptions::new(format!("http://localhost:{port}").parse().unwrap());
+        let client = QueryServiceClient::new(opt, DEFAULT_TOKEN_SUPPLY)
+            .await
+            .unwrap();
+        let epoch = client.wait_for_epochs().await;
+
+        // The network runs below protocol 0.8, so its stake tables name validators by BLS keys.
+        let scheme = client.epoch_scheme(epoch).await.unwrap();
+        assert_eq!(scheme, SchemeId::Bls);
+
+        // It is the scheme the node signs the epoch with.
+        let node_scheme = network
+            .server
+            .consensus_handle()
+            .membership_coordinator()
+            .stake_table_for_epoch(EpochNumber::new(epoch))
+            .unwrap()
+            .signature_scheme();
+        assert_eq!(scheme, node_scheme);
+
+        network.stop_consensus().await;
+    }
+
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn test_epoch_height() {
         // Check that varying epoch heights correctly get picked up by the client.
         for epoch_height in [100, 200] {

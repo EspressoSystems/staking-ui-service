@@ -889,11 +889,13 @@ mod test {
     use tokio::task::spawn;
 
     use espresso_types::{testing::slh_dsa_key_bytes, v0_3::RegisteredValidator};
+    use hotshot_contract_adapter::stake_table::SlhDsaKeyBytes;
     use hotshot_types::{
         light_client::StateVerKey,
         slh_dsa::SlhDsaPrivKey,
         traits::signature_key::{SignatureKey, StateSignatureKey},
     };
+    use rand::{RngCore, SeedableRng, rngs::StdRng};
 
     #[test_log::test(tokio::test(flavor = "multi_thread"))]
     async fn test_handle_leaf_node_stats() {
@@ -1809,6 +1811,10 @@ mod test {
             self.inner.stake_table_for_epoch(epoch).await
         }
 
+        async fn epoch_scheme(&self, epoch: u64) -> Result<SchemeId> {
+            self.inner.epoch_scheme(epoch).await
+        }
+
         async fn apr_for_epoch(&self, epoch: u64, total_staked: ESPTokenAmount) -> Result<Ratio> {
             self.inner.apr_for_epoch(epoch, total_staked).await
         }
@@ -1879,6 +1885,7 @@ mod test {
             EpochState::new(
                 epoch,
                 nodes,
+                SchemeId::Bls,
                 fake_drb_result(epoch),
                 ESPTokenAmount::from(1),
                 Ratio::new(1, 10),
@@ -1902,5 +1909,264 @@ mod test {
             .chain([active_validator(2, false)])
             .collect();
         assert!(new(nodes).is_err());
+    }
+
+    /// An active validator with stake `index + 1`, a BLS key if `bls` and an SLH-DSA key if
+    /// `slh_dsa`. Its account and keys follow from `index`, so tests that use it are deterministic.
+    fn validator_with_keys(
+        index: u64,
+        bls: bool,
+        slh_dsa: bool,
+    ) -> (Address, AuthenticatedValidator<BLSPubKey>) {
+        let mut rng = StdRng::seed_from_u64(index);
+        let mut account = [0; 20];
+        rng.fill_bytes(&mut account);
+        let account = Address::from(account);
+        let mut slh_dsa_key = [0; 32];
+        rng.fill_bytes(&mut slh_dsa_key);
+        let key_seed = [7; 32];
+        let stake = ESPTokenAmount::from(index + 1);
+        let validator = RegisteredValidator {
+            account,
+            stake_table_key: bls.then(|| BLSPubKey::generated_from_seed_indexed(key_seed, index).0),
+            state_ver_key: Some(StateVerKey::generated_from_seed_indexed(key_seed, index).0),
+            stake,
+            commission: 0,
+            delegators: [(account, stake)].into_iter().collect(),
+            authenticated: true,
+            x25519_key: None,
+            p2p_addr: None,
+            slh_dsa_key: slh_dsa.then(|| SlhDsaKeyBytes::from(slh_dsa_key)),
+        }
+        .try_into()
+        .unwrap();
+        (account, validator)
+    }
+
+    /// The keys of `scheme` that name `nodes`, in validator order.
+    fn scheme_keys(nodes: &AuthenticatedValidatorMap, scheme: SchemeId) -> Vec<PubKey> {
+        nodes
+            .values()
+            .map(|node| {
+                let key = node
+                    .consensus_key(scheme)
+                    .unwrap_or_else(|| panic!("node {} has no {scheme:?} key", node.account));
+                assert_eq!(key.scheme(), scheme);
+                key
+            })
+            .collect()
+    }
+
+    /// The leader election of the Espresso node for an epoch whose stake table names `nodes` by
+    /// their keys of `scheme`, with DRB result `drb`: maps a view to the position of its leader in
+    /// validator order.
+    fn expected_leaders(
+        nodes: &AuthenticatedValidatorMap,
+        scheme: SchemeId,
+        drb: DrbResult,
+    ) -> impl Fn(u64) -> usize + use<> {
+        let keys = scheme_keys(nodes, scheme);
+        let entries = keys
+            .iter()
+            .zip(nodes.values())
+            .map(|(key, node)| key.stake_table_entry(node.stake))
+            .collect::<Vec<_>>();
+        let committee = generate_stake_cdf(entries, drb);
+        move |view| {
+            let leader = select_randomized_leader(&committee, view).stake_key;
+            keys.iter()
+                .position(|key| *key == leader)
+                .expect("the leader is one of the nodes")
+        }
+    }
+
+    /// An epoch names its nodes by the keys of its scheme, and elects leaders by those keys.
+    #[test_log::test]
+    fn test_epoch_state_names_nodes_by_scheme() {
+        let nodes: AuthenticatedValidatorMap = (0..5)
+            .map(|index| validator_with_keys(index, true, true))
+            .collect();
+        let epoch = 3;
+        let drb = fake_drb_result(epoch);
+        let views = 1..=100;
+
+        let mut leaders = HashMap::new();
+        for scheme in [SchemeId::Bls, SchemeId::SlhDsa] {
+            let state = EpochState::new(
+                epoch,
+                nodes.clone(),
+                scheme,
+                drb,
+                ESPTokenAmount::from(1),
+                Ratio::new(1, 10),
+            )
+            .unwrap();
+
+            // The nodes are named by their keys of `scheme`, at their positions in validator
+            // order.
+            let node_index = scheme_keys(&nodes, scheme)
+                .into_iter()
+                .enumerate()
+                .map(|(index, key)| (key, index))
+                .collect::<HashMap<_, _>>();
+            assert_eq!(state.node_index, node_index, "node keys under {scheme:?}");
+
+            // The leaders are those the Espresso node elects by these keys.
+            let expected = expected_leaders(&nodes, scheme, drb);
+            let scheme_leaders = views
+                .clone()
+                .map(|view| state.leader(ViewNumber::new(view)))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                scheme_leaders,
+                views.clone().map(&expected).collect::<Vec<_>>(),
+                "leaders of views {views:?} under {scheme:?}"
+            );
+            leaders.insert(scheme, scheme_leaders);
+        }
+
+        // The keys of the two schemes elect different leaders.
+        assert_ne!(leaders[&SchemeId::Bls], leaders[&SchemeId::SlhDsa]);
+    }
+
+    /// An epoch with a node that has no key of the epoch's scheme is an error that names the node.
+    #[test_log::test]
+    fn test_epoch_state_node_without_key_of_scheme() {
+        let epoch = 3;
+        let new = |nodes: AuthenticatedValidatorMap, scheme| {
+            EpochState::new(
+                epoch,
+                nodes,
+                scheme,
+                fake_drb_result(epoch),
+                ESPTokenAmount::from(1),
+                Ratio::new(1, 10),
+            )
+        };
+        let with_both = [
+            validator_with_keys(0, true, true),
+            validator_with_keys(1, true, true),
+        ];
+
+        for (scheme, (account, node)) in [
+            (SchemeId::SlhDsa, validator_with_keys(2, true, false)),
+            (SchemeId::Bls, validator_with_keys(3, false, true)),
+        ] {
+            let nodes = with_both.iter().cloned().chain([(account, node)]).collect();
+            let err = new(nodes, scheme).err().unwrap_or_else(|| {
+                panic!("a {scheme:?} epoch with node {account} without a {scheme:?} key is not an error")
+            });
+            assert!(
+                err.to_string()
+                    .to_lowercase()
+                    .contains(&format!("{account:x}")),
+                "error of a {scheme:?} epoch with node {account} without a {scheme:?} key does \
+                 not name the node: {err}"
+            );
+        }
+    }
+
+    /// The service names the nodes of each epoch by the scheme that the Espresso node reports for
+    /// it, also when the scheme changes between epochs.
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn test_handle_leaf_scheme_change() {
+        let num_nodes = 4;
+        let mut espresso = MockEspressoClient::new(num_nodes).await;
+        let epoch_height = espresso.epoch_height();
+        let bls_epoch = espresso.current_epoch() + 1;
+        let slh_dsa_epoch = bls_epoch + 1;
+        espresso.set_scheme_from_epoch(slh_dsa_epoch, SchemeId::SlhDsa);
+        let first_view = espresso.last_leaf().0.view_number().u64() + 1;
+
+        // All leaves of the BLS epoch and the first 30 of the SLH-DSA epoch. The 11th leaf of each
+        // epoch skips two views, which have failed leaders.
+        let mut leaves = vec![];
+        for i in 0..(epoch_height + 30) {
+            let skip_views = if i % epoch_height == 10 { 2 } else { 0 };
+            let (leaf, signers) = espresso
+                .push_leaf(skip_views, std::iter::repeat_n(true, num_nodes))
+                .await;
+            leaves.push((leaf.clone(), signers.clone()));
+        }
+
+        // The leaders that the Espresso node elects in each epoch, with the DRB result of the
+        // transition block of the previous epoch.
+        let mut leaders = HashMap::new();
+        for (epoch, scheme) in [
+            (bls_epoch, SchemeId::Bls),
+            (slh_dsa_epoch, SchemeId::SlhDsa),
+        ] {
+            let nodes = espresso.stake_table_for_epoch(epoch).await.unwrap();
+            let drb = espresso
+                .leaf(transition_block_for_epoch(epoch - 1, epoch_height))
+                .await
+                .unwrap()
+                .next_drb_result
+                .unwrap();
+            leaders.insert(epoch, expected_leaders(&nodes, scheme, drb));
+
+            // Named by the other scheme, the nodes would elect other leaders in some views of
+            // these leaves, so the leaders below tell the schemes apart.
+            let other = match scheme {
+                SchemeId::Bls => SchemeId::SlhDsa,
+                SchemeId::SlhDsa => SchemeId::Bls,
+            };
+            let other_leaders = expected_leaders(&nodes, other, drb);
+            assert!(
+                leaves
+                    .iter()
+                    .filter(|(leaf, _)| *leaf.epoch(epoch_height).unwrap() == epoch)
+                    .any(|(leaf, _)| {
+                        let view = leaf.view_number().u64();
+                        other_leaders(view) != leaders[&epoch](view)
+                    }),
+                "{scheme:?} and {other:?} keys elect the same leaders in epoch {epoch}"
+            );
+        }
+
+        let state = RwLock::new(
+            State::new(
+                MemoryStorage::default(),
+                espresso,
+                PrometheusMetrics::default(),
+            )
+            .await
+            .unwrap(),
+        );
+
+        let mut prev_view = first_view - 1;
+        for (leaf, signers) in leaves {
+            handle_leaf(state.upgradable_read().await, &leaf, &signers)
+                .await
+                .unwrap();
+
+            let epoch = *leaf.epoch(epoch_height).unwrap();
+            let view = leaf.view_number().u64();
+            let expected = &leaders[&epoch];
+            let update = state
+                .read()
+                .await
+                .active_node_set_update(leaf.height())
+                .unwrap();
+            let Some(ActiveNodeSetDiff::NewBlock {
+                leader,
+                failed_leaders,
+                ..
+            }) = update.diff.last()
+            else {
+                panic!("no new block in the update of leaf {}", leaf.height());
+            };
+            assert_eq!(
+                *leader,
+                expected(view),
+                "leader of view {view} in epoch {epoch}"
+            );
+            assert_eq!(
+                *failed_leaders,
+                ((prev_view + 1)..view).map(expected).collect::<Vec<_>>(),
+                "failed leaders before view {view} in epoch {epoch}"
+            );
+            prev_view = view;
+        }
     }
 }
