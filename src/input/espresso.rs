@@ -1798,6 +1798,10 @@ mod test {
             self.inner.stake_table_for_epoch(epoch).await
         }
 
+        async fn epoch_scheme(&self, epoch: u64) -> Result<SchemeId> {
+            self.inner.epoch_scheme(epoch).await
+        }
+
         async fn apr_for_epoch(&self, epoch: u64, total_staked: ESPTokenAmount) -> Result<Ratio> {
             self.inner.apr_for_epoch(epoch, total_staked).await
         }
@@ -1868,6 +1872,7 @@ mod test {
             EpochState::new(
                 epoch,
                 nodes,
+                SchemeId::Bls,
                 fake_drb_result(epoch),
                 ESPTokenAmount::from(1),
                 Ratio::new(1, 10),

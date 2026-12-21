@@ -1,7 +1,7 @@
 #![cfg(any(test, feature = "testing"))]
 
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Debug,
     sync::{
         Arc,
@@ -31,6 +31,7 @@ use espresso_types::{
     ValidatedState, traits::PersistenceOptions, v0_3::RegisteredValidator,
 };
 use futures::{Stream, StreamExt, stream};
+use hotshot_contract_adapter::stake_table::SlhDsaKeyBytes;
 use hotshot_query_service::data_source::sql::sqlite::{SqlDataSource, testing::TmpDb};
 use hotshot_types::{
     data::{EpochNumber, QuorumProposal2, QuorumProposalWrapper, ViewNumber},
@@ -38,7 +39,7 @@ use hotshot_types::{
     light_client::StateVerKey,
     signature_key::BLSPubKey,
     simple_certificate::QuorumCertificate2,
-    traits::signature_key::{SignatureKey, StateSignatureKey},
+    traits::signature_key::{SchemeId, SignatureKey, StateSignatureKey},
     utils::{epoch_from_block_number, is_transition_block, transition_block_for_epoch},
 };
 use rand::{RngCore, SeedableRng, rngs::StdRng};
@@ -76,6 +77,8 @@ pub struct MockEspressoClient {
     unavailable_leaves: HashSet<u64>,
     unavailable_stake_tables: HashSet<u64>,
     apr: Ratio,
+    /// The scheme of the stake tables from each epoch on; BLS before the first entry.
+    epoch_schemes: BTreeMap<u64, SchemeId>,
 }
 
 impl EspressoClient for MockEspressoClient {
@@ -97,8 +100,12 @@ impl EspressoClient for MockEspressoClient {
         let mut rng = StdRng::seed_from_u64(epoch);
         let mut seed = [0; 32];
         rng.fill_bytes(&mut seed);
+        // A separate rng, so that the SLH-DSA keys leave the other fields as they were.
+        let mut slh_dsa_rng = StdRng::seed_from_u64(u64::MAX - epoch);
         let nodes: AuthenticatedValidatorMap = (0..self.num_nodes)
             .map(|i| {
+                let mut slh_dsa_key = [0u8; 32];
+                slh_dsa_rng.fill_bytes(&mut slh_dsa_key);
                 let mut address_bytes = FixedBytes::<32>::default();
                 rng.fill_bytes(address_bytes.as_mut_slice());
                 let account = Address::from_word(address_bytes);
@@ -118,7 +125,7 @@ impl EspressoClient for MockEspressoClient {
                     // Self-delegate.
                     delegators: [(account, stake)].into_iter().collect(),
                     authenticated: true,
-                    slh_dsa_key: None,
+                    slh_dsa_key: Some(SlhDsaKeyBytes::from(slh_dsa_key)),
                 }
                 .try_into()
                 .unwrap();
@@ -126,6 +133,14 @@ impl EspressoClient for MockEspressoClient {
             })
             .collect();
         Ok(nodes)
+    }
+
+    async fn epoch_scheme(&self, epoch: u64) -> Result<SchemeId> {
+        Ok(self
+            .epoch_schemes
+            .range(..=epoch)
+            .next_back()
+            .map_or(SchemeId::Bls, |(_, scheme)| *scheme))
     }
 
     async fn apr_for_epoch(&self, _epoch: u64, _total_staked: ESPTokenAmount) -> Result<Ratio> {
@@ -191,6 +206,7 @@ impl MockEspressoClient {
             unavailable_leaves: Default::default(),
             unavailable_stake_tables: Default::default(),
             apr: Ratio::new(1, 100),
+            epoch_schemes: Default::default(),
         };
 
         // At minimum we need the end of the previous epoch, starting from the transition block.
@@ -238,6 +254,11 @@ impl MockEspressoClient {
         // We don't actually delete the leaf, since other functions assume that our vector of leaves
         // is consecutive. We just mark it unavailable so we won't return it.
         self.unavailable_leaves.insert(height);
+    }
+
+    /// Name the validators of the stake tables from `epoch` on by keys of `scheme`.
+    pub fn set_scheme_from_epoch(&mut self, epoch: u64, scheme: SchemeId) {
+        self.epoch_schemes.insert(epoch, scheme);
     }
 
     /// Make a stake table unavailable, so that requests for it return an error.
