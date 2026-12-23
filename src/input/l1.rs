@@ -435,6 +435,7 @@ impl<S: L1Persistence, M: MetadataFetcher> State<S, M> {
                 block: block.block(),
                 node_set_diffs: block.node_set_update.clone().unwrap(),
                 wallet_diffs: block.wallets_update.clone().unwrap(),
+                unlisted: block.state.unlisted.clone(),
             });
         }
 
@@ -569,20 +570,35 @@ pub struct Snapshot {
 
     /// The state of each wallet as of this L1 block.
     pub wallets: Wallets,
+
+    /// The validators registered on L1 that the node set does not list yet, as of this L1 block.
+    pub unlisted: UnlistedValidators,
 }
 
 impl Snapshot {
     /// An empty snapshot starting at the given L1 block.
     pub fn empty(block: L1BlockSnapshot) -> Self {
-        Self::new(block, Default::default(), Default::default())
+        Self::new(
+            block,
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        )
     }
 
-    /// A snapshot from an L1 block snapshot and snapshots of the node set and wallet state.
-    pub fn new(block: L1BlockSnapshot, node_set: NodeSet, wallets: Wallets) -> Self {
+    /// A snapshot from an L1 block snapshot and snapshots of the node set, the wallet state and
+    /// the unlisted validators.
+    pub fn new(
+        block: L1BlockSnapshot,
+        node_set: NodeSet,
+        wallets: Wallets,
+        unlisted: UnlistedValidators,
+    ) -> Self {
         Self {
             block,
             node_set,
             wallets,
+            unlisted,
         }
     }
 
@@ -638,6 +654,7 @@ impl Snapshot {
             block: self.block,
             node_set_diffs,
             wallet_diffs,
+            unlisted: self.unlisted.clone(),
         }
     }
 
@@ -660,60 +677,66 @@ impl Snapshot {
                 // V4 registrations, which carry no BLS key, are handled below.
                 ev @ (StakeTableV4Events::ValidatorRegisteredV2(_)
                 | StakeTableV4Events::ValidatorRegisteredV3(_)) => {
-                    // Authenticate signatures. The contract doesn't check all the signatures, so an
-                    // invalid event may get through. We can safely ignore it as the consensus
-                    // protocol will do the same.
-                    let (mut node, metadata_uri): (NodeSetEntry, &str) = match ev {
-                        StakeTableV4Events::ValidatorRegisteredV2(ev) => {
-                            let (bls, schnorr) = match ev.authenticate() {
-                                Ok(keys) => keys,
-                                Err(err) => {
-                                    tracing::warn!(
-                                        "got invalid ValidatorRegisteredV2 event: {err:#}"
-                                    );
-                                    return Default::default();
-                                }
-                            };
-                            (
-                                node_set_entry(ev.account, ev.commission, bls.into(), schnorr),
-                                &ev.metadataUri,
-                            )
-                        }
-                        StakeTableV4Events::ValidatorRegisteredV3(ev) => {
-                            let (bls, schnorr) = match ev.authenticate() {
-                                Ok(keys) => keys,
-                                Err(err) => {
-                                    tracing::warn!(
-                                        "got invalid ValidatorRegisteredV3 event: {err:#}"
-                                    );
-                                    return Default::default();
-                                }
-                            };
-                            (
-                                node_set_entry(ev.account, ev.commission, bls.into(), schnorr),
-                                &ev.metadataUri,
-                            )
-                        }
+                    // Authenticate signatures. The contract doesn't check all the signatures. As
+                    // the Espresso node does, keep a registration whose signatures do not verify,
+                    // unlisted, until a key update authenticates it.
+                    let (name, account, commission, metadata_uri, bls_vk, keys) = match ev {
+                        StakeTableV4Events::ValidatorRegisteredV2(ev) => (
+                            "ValidatorRegisteredV2",
+                            ev.account,
+                            ev.commission,
+                            &ev.metadataUri,
+                            ev.blsVK,
+                            ev.authenticate(),
+                        ),
+                        StakeTableV4Events::ValidatorRegisteredV3(ev) => (
+                            "ValidatorRegisteredV3",
+                            ev.account,
+                            ev.commission,
+                            &ev.metadataUri,
+                            ev.blsVK,
+                            ev.authenticate(),
+                        ),
                         _ => unreachable!(),
                     };
-
-                    // Download third-party metadata.
-                    node.metadata = metadata_fetcher
-                        .fetch_infallible_authenticated(metadata_uri, &node.staking_key)
-                        .await;
-
-                    (vec![FullNodeSetDiff::NodeUpdate(Arc::new(node))], vec![])
+                    match keys {
+                        Ok((bls, schnorr)) => {
+                            let node = node_set_entry(account, commission, bls.into(), schnorr);
+                            node_update(Some(
+                                with_metadata(metadata_fetcher, node, metadata_uri).await,
+                            ))
+                        }
+                        Err(err) => {
+                            tracing::warn!(%account, "got unauthenticated {name} event: {err:#}");
+                            let bls_key = BLSPubKey::try_from(bls_vk).ok();
+                            self.keep_unlisted(
+                                account,
+                                commission,
+                                metadata_uri,
+                                PendingKeys::Unauthenticated { bls_key },
+                            );
+                            Default::default()
+                        }
+                    }
                 }
                 StakeTableV4Events::ValidatorRegistered(ev) => {
                     tracing::warn!("received V1 ValidatorRegistered event");
-                    let node = match NodeSetEntry::try_from(ev) {
-                        Ok(node) => node,
+                    match NodeSetEntry::try_from(ev) {
+                        Ok(node) => node_update(Some(node)),
                         Err(err) => {
-                            tracing::warn!("got invalid ValidatorRegistered event: {err:#}");
-                            return Default::default();
+                            tracing::warn!(
+                                "got unauthenticated ValidatorRegistered event: {err:#}"
+                            );
+                            let bls_key = BLSPubKey::try_from(ev.blsVk).ok();
+                            self.keep_unlisted(
+                                ev.account,
+                                ev.commission,
+                                "",
+                                PendingKeys::Unauthenticated { bls_key },
+                            );
+                            Default::default()
                         }
-                    };
-                    (vec![FullNodeSetDiff::NodeUpdate(Arc::new(node))], vec![])
+                    }
                 }
                 StakeTableV4Events::ExitEscrowPeriodUpdated(ev) => {
                     // This should be quite rare, we can be a little loud about it.
@@ -740,7 +763,15 @@ impl Snapshot {
                         _ => unreachable!(),
                     };
 
-                    if !self.node_set.contains_key(&validator) {
+                    let node_diffs = if self.node_set.contains_key(&validator) {
+                        vec![FullNodeSetDiff::NodeExit(NodeExit {
+                            address: validator,
+                            exit_time,
+                        })]
+                    } else if self.unlisted.remove(&validator).is_some() {
+                        // The node set never listed it.
+                        vec![]
+                    } else {
                         // This should not happen, but if we somehow see a validator exit event for
                         // a non-existent validator:
                         // * don't generate an invalid diff to pass along to the front end
@@ -749,12 +780,7 @@ impl Snapshot {
 
                         tracing::error!(%validator, "got ValidatorExit event for non-existent validator");
                         return Default::default();
-                    }
-
-                    let node_diff = FullNodeSetDiff::NodeExit(NodeExit {
-                        address: validator,
-                        exit_time,
-                    });
+                    };
 
                     let wallet_diffs = self
                         .wallets
@@ -772,7 +798,7 @@ impl Snapshot {
                         })
                         .collect::<Vec<_>>();
 
-                    (vec![node_diff], wallet_diffs)
+                    (node_diffs, wallet_diffs)
                 }
                 StakeTableV4Events::ConsensusKeysUpdated(ev) => {
                     let staking_key = match BLSPubKey::try_from(ev.blsVK) {
@@ -790,19 +816,16 @@ impl Snapshot {
                         }
                     };
 
-                    let node = self.node_set.get(&ev.account).unwrap_or_else(|| {
-                        panic!(
-                            "got ConsensusKeysUpdated event for non existent validator: {}",
-                            ev.account
+                    let update = KeyUpdate::Bls(staking_key, state_key);
+                    node_update(
+                        self.update_keys(
+                            metadata_fetcher,
+                            "ConsensusKeysUpdated",
+                            ev.account,
+                            update,
                         )
-                    });
-
-                    let diff = FullNodeSetDiff::NodeUpdate(Arc::new(NodeSetEntry {
-                        staking_key: staking_key.into(),
-                        state_key: state_key.into(),
-                        ..node.clone()
-                    }));
-                    (vec![diff], vec![])
+                        .await,
+                    )
                 }
                 StakeTableV4Events::ConsensusKeysUpdatedV2(ev) => {
                     let (staking_key, state_key) = match ev.authenticate() {
@@ -813,64 +836,60 @@ impl Snapshot {
                         }
                     };
 
-                    let node = self.node_set.get(&ev.account).unwrap_or_else(|| {
-                        panic!(
-                            "got ConsensusKeysUpdatedV2 event for non existent validator: {}",
-                            ev.account
+                    let update = KeyUpdate::Bls(staking_key, state_key);
+                    node_update(
+                        self.update_keys(
+                            metadata_fetcher,
+                            "ConsensusKeysUpdatedV2",
+                            ev.account,
+                            update,
                         )
-                    });
-
-                    let diff = FullNodeSetDiff::NodeUpdate(Arc::new(NodeSetEntry {
-                        staking_key: staking_key.into(),
-                        state_key: state_key.into(),
-                        ..node.clone()
-                    }));
-                    (vec![diff], vec![])
+                        .await,
+                    )
                 }
                 StakeTableV4Events::CommissionUpdated(ev) => {
-                    let node = self.node_set.get(&ev.validator).unwrap_or_else(|| {
-                        panic!(
-                            "got CommissionUpdated event for non existent validator: {}",
-                            ev.validator
-                        )
-                    });
-
-                    let diff = FullNodeSetDiff::NodeUpdate(Arc::new(NodeSetEntry {
-                        commission: Ratio::new(
-                            ev.newCommission.into(),
-                            COMMISSION_BASIS_POINTS.into(),
-                        ),
-                        ..node.clone()
-                    }));
-                    (vec![diff], vec![])
+                    match self.registered("CommissionUpdated", ev.validator) {
+                        Registered::Listed(node) => node_update(Some(NodeSetEntry {
+                            commission: Ratio::new(
+                                ev.newCommission.into(),
+                                COMMISSION_BASIS_POINTS.into(),
+                            ),
+                            ..node.clone()
+                        })),
+                        Registered::Unlisted(validator) => {
+                            validator.commission = ev.newCommission;
+                            Default::default()
+                        }
+                    }
                 }
                 StakeTableV4Events::MetadataUriUpdated(ev) => {
-                    let node = self.node_set.get(&ev.validator).unwrap_or_else(|| {
-                        panic!(
-                            "got MetadataUriUpdated event for non existent validator: {}",
-                            ev.validator
-                        )
-                    });
-                    let diff = FullNodeSetDiff::NodeUpdate(Arc::new(NodeSetEntry {
-                        metadata: metadata_fetcher
-                            .fetch_infallible_authenticated(&ev.metadataUri, &node.staking_key)
-                            .await,
-                        ..node.clone()
-                    }));
-                    (vec![diff], vec![])
+                    match self.registered("MetadataUriUpdated", ev.validator) {
+                        Registered::Listed(node) => {
+                            let node = node.clone();
+                            node_update(Some(
+                                with_metadata(metadata_fetcher, node, &ev.metadataUri).await,
+                            ))
+                        }
+                        Registered::Unlisted(validator) => {
+                            // Its metadata is fetched when it is listed.
+                            validator.metadata_uri = ev.metadataUri.clone();
+                            Default::default()
+                        }
+                    }
                 }
                 StakeTableV4Events::Delegated(ev) => {
-                    let node = self.node_set.get(&ev.validator).unwrap_or_else(|| {
-                        panic!(
-                            "got Delegated event for non existent validator: {}",
-                            ev.validator
-                        )
-                    });
-
-                    let node_diff = FullNodeSetDiff::NodeUpdate(Arc::new(NodeSetEntry {
-                        stake: node.stake + ev.amount,
-                        ..node.clone()
-                    }));
+                    let node_diffs = match self.registered("Delegated", ev.validator) {
+                        Registered::Listed(node) => {
+                            vec![FullNodeSetDiff::NodeUpdate(Arc::new(NodeSetEntry {
+                                stake: node.stake + ev.amount,
+                                ..node.clone()
+                            }))]
+                        }
+                        Registered::Unlisted(validator) => {
+                            validator.stake += ev.amount;
+                            vec![]
+                        }
+                    };
 
                     let delegation = Delegation {
                         delegator: ev.delegator,
@@ -879,7 +898,7 @@ impl Snapshot {
                     };
                     let wallet_diff = WalletDiff::DelegatedToNode(delegation);
 
-                    (vec![node_diff], vec![(ev.delegator, wallet_diff)])
+                    (node_diffs, vec![(ev.delegator, wallet_diff)])
                 }
                 ev
                 @ (StakeTableV4Events::Undelegated(_) | StakeTableV4Events::UndelegatedV2(_)) => {
@@ -896,14 +915,18 @@ impl Snapshot {
                         _ => unreachable!(),
                     };
 
-                    let node = self.node_set.get(&validator).unwrap_or_else(|| {
-                        panic!("got Undelegated event for non existent validator: {validator}",)
-                    });
-
-                    let node_diff = FullNodeSetDiff::NodeUpdate(Arc::new(NodeSetEntry {
-                        stake: node.stake - amount,
-                        ..node.clone()
-                    }));
+                    let node_diffs = match self.registered("Undelegated", validator) {
+                        Registered::Listed(node) => {
+                            vec![FullNodeSetDiff::NodeUpdate(Arc::new(NodeSetEntry {
+                                stake: node.stake - amount,
+                                ..node.clone()
+                            }))]
+                        }
+                        Registered::Unlisted(unlisted) => {
+                            unlisted.stake -= amount;
+                            vec![]
+                        }
+                    };
 
                     let pending_withdrawal = PendingWithdrawal {
                         delegator,
@@ -913,7 +936,7 @@ impl Snapshot {
                     };
                     let wallet_diff = WalletDiff::UndelegatedFromNode(pending_withdrawal);
 
-                    (vec![node_diff], vec![(delegator, wallet_diff)])
+                    (node_diffs, vec![(delegator, wallet_diff)])
                 }
                 // V1 withdrawal event from the old StakeTable contract.
                 //
@@ -980,10 +1003,10 @@ impl Snapshot {
                     node_update(self.register_v4(metadata_fetcher, ev).await)
                 }
                 StakeTableV4Events::SlhDsaKeyUpdated(ev) => {
-                    node_update(self.update_slh_dsa_key(ev))
+                    node_update(self.update_slh_dsa_key(metadata_fetcher, ev).await)
                 }
                 StakeTableV4Events::ConsensusKeysUpdatedV4(ev) => {
-                    node_update(self.update_consensus_keys_v4(ev))
+                    node_update(self.update_consensus_keys_v4(metadata_fetcher, ev).await)
                 }
                 // These events are not relevant to this service. We still list them out explicitly
                 // (rather than matching on _) so that it is clear that we are not missing any
@@ -1018,9 +1041,10 @@ impl Snapshot {
 
     /// Apply a StakeTable V4 registration, which names the validator by its SLH-DSA key.
     ///
-    /// Returns the new node, or [`None`] if a proof is invalid (D228).
+    /// Returns the new node, or [`None`] if a proof does not verify: then, as the Espresso node
+    /// does, the validator is kept unlisted until a key update makes it eligible.
     async fn register_v4(
-        &self,
+        &mut self,
         metadata_fetcher: &impl MetadataFetcher,
         ev: &ValidatorRegisteredV4,
     ) -> Option<NodeSetEntry> {
@@ -1032,61 +1056,132 @@ impl Snapshot {
             ev.account,
             ev.authenticate_slh_dsa(),
         );
-        let state_key = verified("ValidatorRegisteredV4", ev.account, schnorr)?;
-        let staking_key = slh_dsa_staking_key(slh_dsa?);
-
-        let mut node = node_set_entry(ev.account, ev.commission, staking_key, state_key);
-        node.metadata = metadata_fetcher
-            .fetch_infallible_authenticated(&ev.metadataUri, &node.staking_key)
-            .await;
-        Some(node)
+        let keys = match (
+            verified("ValidatorRegisteredV4", ev.account, schnorr),
+            slh_dsa,
+        ) {
+            (Some(state_key), Some(slh_dsa)) => {
+                let staking_key = slh_dsa_staking_key(slh_dsa);
+                let node = node_set_entry(ev.account, ev.commission, staking_key, state_key);
+                return Some(with_metadata(metadata_fetcher, node, &ev.metadataUri).await);
+            }
+            (Some(state_key), None) => PendingKeys::NoStakingKey { state_key },
+            (None, _) => PendingKeys::Unauthenticated { bls_key: None },
+        };
+        self.keep_unlisted(ev.account, ev.commission, &ev.metadataUri, keys);
+        None
     }
 
-    /// Apply a new SLH-DSA key: the staking key of a node named by its SLH-DSA key.
+    /// Apply a new SLH-DSA key: the staking key of a node named by its SLH-DSA key, or of an
+    /// unlisted validator that has no staking key yet.
     ///
-    /// Returns the updated node, or [`None`] if the event changes no node.
-    fn update_slh_dsa_key(&self, ev: &SlhDsaKeyUpdated) -> Option<NodeSetEntry> {
+    /// Returns the updated or newly listed node, or [`None`] if the event changes no node.
+    async fn update_slh_dsa_key(
+        &mut self,
+        metadata_fetcher: &impl MetadataFetcher,
+        ev: &SlhDsaKeyUpdated,
+    ) -> Option<NodeSetEntry> {
         let key = verified("SlhDsaKeyUpdated", ev.validator, ev.authenticate())?;
-        let node = self.v4_update_target("SlhDsaKeyUpdated", ev.validator)?;
-        // A validator with a BLS key keeps it as its staking key.
-        if !has_slh_dsa_staking_key(node) {
+        if !self.is_registered("SlhDsaKeyUpdated", ev.validator) {
             return None;
         }
-        Some(NodeSetEntry {
-            staking_key: slh_dsa_staking_key(key).into(),
-            ..node.clone()
-        })
+        let update = KeyUpdate::SlhDsa(key);
+        self.update_keys(metadata_fetcher, "SlhDsaKeyUpdated", ev.validator, update)
+            .await
     }
 
     /// Apply a V4 key rotation: the Schnorr key, and the staking key of a node named by its SLH-DSA
     /// key.
     ///
-    /// Returns the updated node, or [`None`] if the event changes no node.
-    fn update_consensus_keys_v4(&self, ev: &ConsensusKeysUpdatedV4) -> Option<NodeSetEntry> {
+    /// Returns the updated or newly listed node, or [`None`] if the event changes no node.
+    async fn update_consensus_keys_v4(
+        &mut self,
+        metadata_fetcher: &impl MetadataFetcher,
+        ev: &ConsensusKeysUpdatedV4,
+    ) -> Option<NodeSetEntry> {
         let (state_key, key) = verified("ConsensusKeysUpdatedV4", ev.account, ev.authenticate())?;
-        let node = self.v4_update_target("ConsensusKeysUpdatedV4", ev.account)?;
-        let staking_key = if has_slh_dsa_staking_key(node) {
-            slh_dsa_staking_key(key).into()
-        } else {
-            node.staking_key.clone()
-        };
-        Some(NodeSetEntry {
-            staking_key,
-            state_key: state_key.into(),
-            ..node.clone()
-        })
+        if !self.is_registered("ConsensusKeysUpdatedV4", ev.account) {
+            return None;
+        }
+        let update = KeyUpdate::V4(state_key, key);
+        self.update_keys(
+            metadata_fetcher,
+            "ConsensusKeysUpdatedV4",
+            ev.account,
+            update,
+        )
+        .await
     }
 
-    /// The node a V4 key update names, or [`None`] if the node set does not hold it.
+    /// Whether a V4 key update names a validator registered on L1, listed or not.
     ///
-    /// Unlike for the V1 to V3 events, a missing node is not a sign of a bug: the node set leaves
-    /// out a V4 registration with an invalid proof, and its validator can still update its keys.
-    fn v4_update_target(&self, event: &str, account: Address) -> Option<&NodeSetEntry> {
-        let node = self.node_set.get(&account);
-        if node.is_none() {
-            tracing::warn!(%account, "got {event} event for a validator not in the node set");
+    /// The contract emits a key update only for a registered validator, so a missing one means
+    /// the state is out of sync with the contract. The update is ignored, with a warning.
+    fn is_registered(&self, event: &str, account: Address) -> bool {
+        let registered =
+            self.node_set.contains_key(&account) || self.unlisted.contains_key(&account);
+        if !registered {
+            tracing::warn!(%account, "got {event} event for a validator not registered");
         }
-        node
+        registered
+    }
+
+    /// The validator an event names, listed or not.
+    ///
+    /// # Panics
+    ///
+    /// If no validator `account` is registered: the contract emits the event only for a registered
+    /// validator, so the state is out of sync with the contract.
+    fn registered(&mut self, event: &str, account: Address) -> Registered<'_> {
+        if let Some(node) = self.node_set.get(&account) {
+            return Registered::Listed(node);
+        }
+        match self.unlisted.get_mut(&account) {
+            Some(validator) => Registered::Unlisted(validator),
+            None => panic!("got {event} event for non existent validator: {account}"),
+        }
+    }
+
+    /// Keep a registration that the node set does not list yet, with no stake.
+    fn keep_unlisted(
+        &mut self,
+        address: Address,
+        commission: u16,
+        metadata_uri: &str,
+        keys: PendingKeys,
+    ) {
+        let validator = UnlistedValidator {
+            address,
+            commission,
+            stake: ESPTokenAmount::ZERO,
+            metadata_uri: metadata_uri.into(),
+            keys,
+        };
+        self.unlisted.insert(address, validator);
+    }
+
+    /// Apply a key update with verified proofs to the validator `account`, listed or not.
+    ///
+    /// Returns the updated node, or the node of an unlisted validator the update makes eligible,
+    /// with its metadata, or [`None`] if the update changes no node.
+    ///
+    /// # Panics
+    ///
+    /// If no validator `account` is registered, as [`registered`](Self::registered).
+    async fn update_keys(
+        &mut self,
+        metadata_fetcher: &impl MetadataFetcher,
+        event: &str,
+        account: Address,
+        update: KeyUpdate,
+    ) -> Option<NodeSetEntry> {
+        let node = match self.registered(event, account) {
+            Registered::Listed(node) => return update.apply(node),
+            Registered::Unlisted(validator) => update.list(validator)?,
+        };
+        let validator = self.unlisted.remove(&account)?;
+        tracing::info!(%account, "listing validator after {event} event");
+        Some(with_metadata(metadata_fetcher, node, &validator.metadata_uri).await)
     }
 
     /// Refresh metadata sourced from third party URIs.
@@ -1152,6 +1247,8 @@ pub struct Update {
     pub node_set_diffs: Vec<FullNodeSetDiff>,
     /// Changes to wallet state as a result of this input.
     pub wallet_diffs: BTreeMap<Address, Vec<WalletDiff>>,
+    /// The unlisted validators after applying the input: the whole set, not a change.
+    pub unlisted: UnlistedValidators,
 }
 
 /// The state of every wallet.
@@ -1324,6 +1421,48 @@ impl NodeSet {
     }
 }
 
+/// A validator registered on L1 that the node set does not list yet.
+///
+/// The Espresso node keeps a registration whose proof does not verify, or that names no staking
+/// key, and applies later events to it. So does this service: delegations, commission and metadata
+/// URI updates and exits apply to it, and it is listed once a key update makes it eligible.
+#[derive(Clone, Debug, PartialEq)]
+pub struct UnlistedValidator {
+    /// The validator's Ethereum address.
+    pub address: Address,
+
+    /// The commission, in basis points.
+    pub commission: u16,
+
+    /// The total stake delegated to the validator.
+    pub stake: ESPTokenAmount,
+
+    /// The metadata URI of the validator, empty if it has none.
+    pub metadata_uri: String,
+
+    /// What the validator lacks to be listed, and the keys a later key update keeps.
+    pub keys: PendingKeys,
+}
+
+/// What an [`UnlistedValidator`] lacks to be listed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PendingKeys {
+    /// The proof of its registration did not verify, or a key did not parse. A key update that
+    /// sets a Schnorr key lists it. The BLS key it registered, if it parses, stays its staking key
+    /// after a V4 key update, as on the Espresso node.
+    Unauthenticated { bls_key: Option<BLSPubKey> },
+
+    /// Its registration verified, but it has no staking key: the SLH-DSA proof of its V4
+    /// registration did not verify. A key update that sets a staking key lists it.
+    NoStakingKey { state_key: StateVerKey },
+}
+
+/// The validators registered on L1 that the node set does not list yet.
+///
+/// A persistent data structure, like [`NodeSet`].
+#[derive(Clone, Debug, Default, PartialEq, Deref, DerefMut)]
+pub struct UnlistedValidators(im::OrdMap<Address, UnlistedValidator>);
+
 /// The minimal data we need in order to ingest a new L1 block.
 #[derive(Clone, Debug)]
 pub struct BlockInput {
@@ -1401,6 +1540,91 @@ fn node_set_entry(
         stake: ESPTokenAmount::ZERO,
         metadata: None,
     }
+}
+
+/// A validator registered on L1, listed in the node set or not.
+enum Registered<'a> {
+    Listed(&'a NodeSetEntry),
+    Unlisted(&'a mut UnlistedValidator),
+}
+
+/// The keys a key update with verified proofs sets.
+#[derive(Clone, Debug)]
+enum KeyUpdate {
+    /// `ConsensusKeysUpdated` or `ConsensusKeysUpdatedV2`: a BLS key and a Schnorr key, which
+    /// authenticate the validator.
+    Bls(BLSPubKey, StateVerKey),
+
+    /// `SlhDsaKeyUpdated`: an SLH-DSA key alone, which does not authenticate the validator.
+    SlhDsa(SlhDsaKeyBytes),
+
+    /// `ConsensusKeysUpdatedV4`: a Schnorr key and an SLH-DSA key, which authenticate the
+    /// validator.
+    V4(StateVerKey, SlhDsaKeyBytes),
+}
+
+impl KeyUpdate {
+    /// `node` with the new keys, or [`None`] if they change neither its staking key nor its
+    /// Schnorr key.
+    ///
+    /// A validator with a BLS key keeps it as its staking key under the V4 updates.
+    fn apply(self, node: &NodeSetEntry) -> Option<NodeSetEntry> {
+        let (staking_key, state_key) = match self {
+            Self::Bls(bls, schnorr) => (bls.into(), schnorr.into()),
+            Self::SlhDsa(_) if !has_slh_dsa_staking_key(node) => return None,
+            Self::SlhDsa(key) => (slh_dsa_staking_key(key).into(), node.state_key.clone()),
+            Self::V4(schnorr, key) if has_slh_dsa_staking_key(node) => {
+                (slh_dsa_staking_key(key).into(), schnorr.into())
+            }
+            Self::V4(schnorr, _) => (node.staking_key.clone(), schnorr.into()),
+        };
+        Some(NodeSetEntry {
+            staking_key,
+            state_key,
+            ..node.clone()
+        })
+    }
+
+    /// The node `validator` becomes with the new keys, without metadata, or [`None`] if it stays
+    /// unlisted.
+    ///
+    /// As on the Espresso node, a BLS key it registered stays its staking key under a V4 update,
+    /// and an SLH-DSA key alone does not authenticate it.
+    fn list(self, validator: &UnlistedValidator) -> Option<NodeSetEntry> {
+        let (staking_key, state_key) = match (self, &validator.keys) {
+            (Self::Bls(bls, schnorr), _) => (bls.into(), schnorr),
+            (Self::V4(schnorr, _), PendingKeys::Unauthenticated { bls_key: Some(bls) }) => {
+                ((*bls).into(), schnorr)
+            }
+            (Self::V4(schnorr, key), _) => (slh_dsa_staking_key(key), schnorr),
+            (Self::SlhDsa(key), PendingKeys::NoStakingKey { state_key }) => {
+                (slh_dsa_staking_key(key), state_key.clone())
+            }
+            (Self::SlhDsa(_), PendingKeys::Unauthenticated { .. }) => return None,
+        };
+        let node = node_set_entry(
+            validator.address,
+            validator.commission,
+            staking_key,
+            state_key,
+        );
+        Some(NodeSetEntry {
+            stake: validator.stake,
+            ..node
+        })
+    }
+}
+
+/// `node` with the metadata at `uri`, authenticated against its staking key.
+async fn with_metadata(
+    metadata_fetcher: &impl MetadataFetcher,
+    mut node: NodeSetEntry,
+    uri: &str,
+) -> NodeSetEntry {
+    node.metadata = metadata_fetcher
+        .fetch_infallible_authenticated(uri, &node.staking_key)
+        .await;
+    node
 }
 
 /// The diffs of an event that changes at most one node and no wallet.
@@ -1565,6 +1789,14 @@ mod test {
     };
     use hotshot_types::slh_dsa::{SlhDsaPrivKey, SlhDsaPubKey};
 
+    use hotshot_contract_adapter::sol_types::{
+        EdOnBN254PointSol, G2PointSol,
+        StakeTableV4::{
+            CommissionUpdated, ConsensusKeysUpdated, ConsensusKeysUpdatedV2, UndelegatedV2,
+            ValidatorExitV2,
+        },
+    };
+
     /// Generate a test [`State`] from a list of L1 blocks.
     fn from_blocks<S: Default, M: Default>(
         blocks: impl IntoIterator<Item = BlockData>,
@@ -1585,10 +1817,11 @@ mod test {
         state
     }
 
-    /// Check consistency between the [`NodeSet`] used by this service and the [`StakeTableState`]
-    /// used by consensus.
-    fn check_stake_table_consistency(nodes: &NodeSet, stake_table: &StakeTableState) {
+    /// Check consistency between the [`Snapshot`] of this service and the [`StakeTableState`] used
+    /// by consensus.
+    fn check_stake_table_consistency(snapshot: &Snapshot, stake_table: &StakeTableState) {
         tracing::debug!("checking state consistency");
+        let nodes = &snapshot.node_set;
         // The node set holds the validators the node can take into a stake table: authenticated,
         // with a Schnorr key and a BLS or an SLH-DSA key.
         let validators: HashMap<Address, AuthenticatedValidator<BLSPubKey>> = stake_table
@@ -1611,6 +1844,30 @@ mod test {
                 .or_else(|| validator.consensus_key(SchemeId::SlhDsa))
                 .unwrap();
             assert_eq!(node.staking_key, staking_key.into());
+        }
+
+        // The unlisted validators are the other validators the node keeps.
+        let others = stake_table
+            .validators()
+            .values()
+            .filter(|v| AuthenticatedValidator::try_from(*v).is_err())
+            .collect::<Vec<_>>();
+        assert_eq!(others.len(), snapshot.unlisted.len());
+        for validator in others {
+            let unlisted = &snapshot.unlisted[&validator.account];
+            assert_eq!(unlisted.address, validator.account);
+            assert_eq!(unlisted.commission, validator.commission);
+            assert_eq!(unlisted.stake, validator.stake);
+            let keys = if validator.authenticated {
+                PendingKeys::NoStakingKey {
+                    state_key: validator.state_ver_key.clone().unwrap(),
+                }
+            } else {
+                PendingKeys::Unauthenticated {
+                    bls_key: validator.stake_table_key,
+                }
+            };
+            assert_eq!(unlisted.keys, keys);
         }
     }
 
@@ -1921,7 +2178,7 @@ mod test {
                 "updated StakeTableState",
             );
 
-            check_stake_table_consistency(&block.state.node_set, &state);
+            check_stake_table_consistency(&block.state, &state);
         }
 
         tracing::info!(
@@ -2263,10 +2520,11 @@ mod test {
                 if !matches!(stake_table.apply_event(stake_table_event), Ok(Ok(_))) {
                     // This event was invalid and should not have changed the stake table.
                     assert_eq!(next.state.node_set, curr.state.node_set);
+                    assert_eq!(next.state.unlisted, curr.state.unlisted);
                     assert!(node_set_update.is_empty());
                     assert!(wallets_update.is_empty());
                 }
-                check_stake_table_consistency(&next.state.node_set, &stake_table);
+                check_stake_table_consistency(&next.state, &stake_table);
             }
 
             curr = next;
@@ -3371,6 +3629,1157 @@ mod test {
             [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
         );
         assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    /// A Schnorr key that is a point off its curve, so it does not parse.
+    fn off_curve_schnorr_key() -> EdOnBN254PointSol {
+        EdOnBN254PointSol {
+            x: U256::from(5),
+            y: U256::from(6),
+        }
+    }
+
+    /// A BLS key that is a point off its curve, so it does not parse.
+    fn off_curve_bls_key() -> G2PointSol {
+        G2PointSol {
+            x0: U256::from(1),
+            x1: U256::from(2),
+            y0: U256::from(3),
+            y1: U256::from(4),
+        }
+    }
+
+    /// A V2 registration of a random validator whose BLS signature does not verify: the node keeps
+    /// the validator, unauthenticated.
+    fn invalid_v2_registration(metadata_uri: &str) -> ValidatorRegisteredV2 {
+        let mut event = validator_registered_event(rand::thread_rng());
+        event.blsSig = validator_registered_event(rand::thread_rng()).blsSig;
+        event.metadataUri = metadata_uri.into();
+        event
+    }
+
+    /// An unauthenticated validator, as registered, with no stake.
+    fn unauthenticated(
+        address: Address,
+        commission: u16,
+        metadata_uri: &str,
+        bls_key: Option<BLSPubKey>,
+    ) -> UnlistedValidator {
+        UnlistedValidator {
+            address,
+            commission,
+            stake: ESPTokenAmount::ZERO,
+            metadata_uri: metadata_uri.into(),
+            keys: PendingKeys::Unauthenticated { bls_key },
+        }
+    }
+
+    /// The unlisted validator a V2 registration whose signature does not verify gives.
+    fn unlisted_v2(event: &ValidatorRegisteredV2) -> UnlistedValidator {
+        unauthenticated(
+            event.account,
+            event.commission,
+            &event.metadataUri,
+            Some(BLSPubKey::try_from(event.blsVK).unwrap()),
+        )
+    }
+
+    /// The set of `validators`.
+    fn unlisted_set(validators: impl IntoIterator<Item = UnlistedValidator>) -> UnlistedValidators {
+        let mut set = UnlistedValidators::default();
+        for validator in validators {
+            set.insert(validator.address, validator);
+        }
+        set
+    }
+
+    /// The commission ratio of `commission` basis points.
+    fn commission_ratio(commission: u16) -> Ratio {
+        Ratio::new(commission.into(), COMMISSION_BASIS_POINTS.into())
+    }
+
+    /// [`test_events`] on each prefix of `events`: the block after each event.
+    async fn test_event_prefixes(
+        metadata_fetcher: &impl MetadataFetcher,
+        events: &[L1Event],
+    ) -> Vec<BlockData> {
+        let mut blocks = vec![];
+        for n in 1..=events.len() {
+            blocks.push(test_events(metadata_fetcher, events[..n].iter().cloned()).await);
+        }
+        blocks
+    }
+
+    /// A [`MetadataFetcher`] that finds no metadata and keeps each URI it is asked to fetch.
+    #[derive(Debug, Default)]
+    struct RecordingMetadata(std::sync::Mutex<Vec<Url>>);
+
+    impl MetadataFetcher for RecordingMetadata {
+        async fn fetch_content(&self, uri: &Url) -> Result<NodeMetadataContent> {
+            self.0.lock().unwrap().push(uri.clone());
+            Err(Error::internal().context("RecordingMetadata"))
+        }
+    }
+
+    /// A [`MemoryStorage`] that also keeps each update it is given.
+    #[derive(Clone, Debug, Default)]
+    struct RecordingStorage {
+        storage: MemoryStorage,
+        updates: Arc<std::sync::Mutex<Vec<Update>>>,
+    }
+
+    impl L1Persistence for RecordingStorage {
+        async fn finalized_snapshot(&self) -> Result<Option<Snapshot>> {
+            self.storage.finalized_snapshot().await
+        }
+
+        async fn apply_updates(&mut self, updates: Vec<Update>) -> Result<()> {
+            self.updates.lock().unwrap().extend(updates.iter().cloned());
+            self.storage.apply_updates(updates).await
+        }
+
+        async fn save_genesis(&mut self, snapshot: Snapshot) -> Result<()> {
+            self.storage.save_genesis(snapshot).await
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_registration_v1_unparsable_key() {
+        let bad_schnorr = ValidatorRegistered {
+            schnorrVk: off_curve_schnorr_key(),
+            ..ValidatorRegistered::from(&TestValidator::random())
+        };
+        let bad_bls = ValidatorRegistered {
+            blsVk: off_curve_bls_key(),
+            ..ValidatorRegistered::from(&TestValidator::random())
+        };
+        let events = [bad_schnorr, bad_bls]
+            .map(|event| L1Event::from(StakeTableV4Events::ValidatorRegistered(event)));
+        let blocks = test_event_prefixes(&NoMetadata, &events).await;
+
+        // Both are kept unauthenticated, with the BLS key if it parses, and no metadata URI.
+        let expected = unlisted_set([
+            unauthenticated(
+                bad_schnorr.account,
+                bad_schnorr.commission,
+                "",
+                Some(BLSPubKey::try_from(bad_schnorr.blsVk).unwrap()),
+            ),
+            unauthenticated(bad_bls.account, bad_bls.commission, "", None),
+        ]);
+        assert_eq!(blocks[1].state.unlisted, expected);
+        for block in &blocks {
+            assert!(block.state.node_set.is_empty());
+            assert!(block.node_set_update.as_ref().unwrap().is_empty());
+            assert!(block.wallets_update.as_ref().unwrap().is_empty());
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_registration_v2_invalid_signature() {
+        let bad_bls = invalid_v2_registration("https://testmetadata.com");
+        let mut bad_schnorr = validator_registered_event(rand::thread_rng());
+        bad_schnorr.schnorrSig = validator_registered_event(rand::thread_rng()).schnorrSig;
+        bad_schnorr.metadataUri = "".into();
+        let expected = unlisted_set([unlisted_v2(&bad_bls), unlisted_v2(&bad_schnorr)]);
+
+        let events = [bad_bls, bad_schnorr]
+            .map(|event| L1Event::from(StakeTableV4Events::ValidatorRegisteredV2(event)));
+        let blocks = test_event_prefixes(&NoMetadata, &events).await;
+
+        // Both are kept unauthenticated, with the registered BLS key and metadata URI.
+        assert_eq!(blocks[1].state.unlisted, expected);
+        for block in &blocks {
+            assert!(block.state.node_set.is_empty());
+            assert!(block.node_set_update.as_ref().unwrap().is_empty());
+            assert!(block.wallets_update.as_ref().unwrap().is_empty());
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_registration_v3_invalid_signature() {
+        let mut bad_bls = validator_registered_v3_event(rand::thread_rng());
+        bad_bls.blsSig = validator_registered_v3_event(rand::thread_rng()).blsSig;
+        bad_bls.metadataUri = "https://testmetadata.com".into();
+        let mut bad_schnorr = validator_registered_v3_event(rand::thread_rng());
+        bad_schnorr.schnorrSig = validator_registered_v3_event(rand::thread_rng()).schnorrSig;
+        bad_schnorr.metadataUri = "".into();
+        let expected = unlisted_set([&bad_bls, &bad_schnorr].map(|event| {
+            unauthenticated(
+                event.account,
+                event.commission,
+                &event.metadataUri,
+                Some(BLSPubKey::try_from(event.blsVK).unwrap()),
+            )
+        }));
+
+        let events = [bad_bls, bad_schnorr]
+            .map(|event| L1Event::from(StakeTableV4Events::ValidatorRegisteredV3(event)));
+        let blocks = test_event_prefixes(&NoMetadata, &events).await;
+
+        // Both are kept unauthenticated, with the registered BLS key and metadata URI.
+        assert_eq!(blocks[1].state.unlisted, expected);
+        for block in &blocks {
+            assert!(block.state.node_set.is_empty());
+            assert!(block.node_set_update.as_ref().unwrap().is_empty());
+            assert!(block.wallets_update.as_ref().unwrap().is_empty());
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_registration_v4_invalid_schnorr() {
+        let (_, _, mut event) = validator_registered_v4_event();
+        event.schnorrSig = TestValidator::random().schnorr_sig;
+        event.metadataUri = "https://testmetadata.com".into();
+
+        let block = test_events(
+            &NoMetadata,
+            [StakeTableV4Events::ValidatorRegisteredV4(event.clone())],
+        )
+        .await;
+
+        // Kept unauthenticated. A V4 registration carries no BLS key.
+        assert_eq!(
+            block.state.unlisted,
+            unlisted_set([unauthenticated(
+                event.account,
+                event.commission,
+                &event.metadataUri,
+                None
+            )])
+        );
+        assert!(block.state.node_set.is_empty());
+        assert!(block.node_set_update.unwrap().is_empty());
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_registration_v4_invalid_slh_dsa() {
+        let (validator, _, mut event) = validator_registered_v4_event();
+        event.slhDsaSig = slh_dsa_proof(&SlhDsaPrivKey::generate().unwrap(), event.account);
+        event.metadataUri = "https://testmetadata.com".into();
+
+        let block = test_events(
+            &NoMetadata,
+            [StakeTableV4Events::ValidatorRegisteredV4(event.clone())],
+        )
+        .await;
+
+        // Its Schnorr proof verifies: it lacks only a staking key, and keeps its Schnorr key.
+        let expected = UnlistedValidator {
+            address: event.account,
+            commission: event.commission,
+            stake: ESPTokenAmount::ZERO,
+            metadata_uri: event.metadataUri.clone(),
+            keys: PendingKeys::NoStakingKey {
+                state_key: StateVerKey::try_from(validator.schnorr_vk).unwrap(),
+            },
+        };
+        assert_eq!(block.state.unlisted, unlisted_set([expected]));
+        assert!(block.state.node_set.is_empty());
+        assert!(block.node_set_update.unwrap().is_empty());
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_delegate_undelegate_commission_metadata() {
+        let registration = invalid_v2_registration("");
+        let validator = registration.account;
+        let delegator1 = Address::random();
+        let delegator2 = Address::random();
+        let uri = "https://testmetadata.com";
+        let events = [
+            StakeTableV4Events::ValidatorRegisteredV2(registration.clone()),
+            StakeTableV4Events::Delegated(Delegated {
+                delegator: delegator1,
+                validator,
+                amount: U256::from(1000),
+            }),
+            StakeTableV4Events::Delegated(Delegated {
+                delegator: delegator2,
+                validator,
+                amount: U256::from(500),
+            }),
+            StakeTableV4Events::Undelegated(Undelegated {
+                delegator: delegator1,
+                validator,
+                amount: U256::from(400),
+            }),
+            StakeTableV4Events::UndelegatedV2(UndelegatedV2 {
+                delegator: delegator2,
+                validator,
+                undelegationId: 1,
+                amount: U256::from(200),
+                unlocksAt: U256::from(99_999),
+            }),
+            StakeTableV4Events::CommissionUpdated(CommissionUpdated {
+                validator,
+                timestamp: U256::ZERO,
+                oldCommission: registration.commission,
+                newCommission: 1234,
+            }),
+            StakeTableV4Events::MetadataUriUpdated(MetadataUriUpdated {
+                validator,
+                metadataUri: uri.into(),
+            }),
+        ]
+        .map(L1Event::from);
+        let fetcher = RecordingMetadata::default();
+        let blocks = test_event_prefixes(&fetcher, &events).await;
+
+        // The validator after each event.
+        let unlisted = |stake: u64, commission: u16, metadata_uri: &str| {
+            unlisted_set([UnlistedValidator {
+                stake: U256::from(stake),
+                commission,
+                metadata_uri: metadata_uri.into(),
+                ..unlisted_v2(&registration)
+            }])
+        };
+        let old = registration.commission;
+        let expected = [
+            unlisted(0, old, ""),
+            unlisted(1000, old, ""),
+            unlisted(1500, old, ""),
+            unlisted(1100, old, ""),
+            unlisted(900, old, ""),
+            unlisted(900, 1234, ""),
+            unlisted(900, 1234, uri),
+        ];
+        for (block, expected) in blocks.iter().zip(expected) {
+            assert_eq!(block.state.unlisted, expected);
+            // The node set does not list it.
+            assert!(block.state.node_set.is_empty());
+            assert!(block.node_set_update.as_ref().unwrap().is_empty());
+        }
+
+        // The wallets change as for a listed validator.
+        let delegation1 = Delegation {
+            delegator: delegator1,
+            node: validator,
+            amount: U256::from(1000),
+        };
+        let delegation2 = Delegation {
+            delegator: delegator2,
+            node: validator,
+            amount: U256::from(500),
+        };
+        let undelegation1 = PendingWithdrawal {
+            delegator: delegator1,
+            node: validator,
+            amount: U256::from(400),
+            available_time: blocks[3].block().timestamp() + blocks[3].block().exit_escrow_period,
+        };
+        let undelegation2 = PendingWithdrawal {
+            delegator: delegator2,
+            node: validator,
+            amount: U256::from(200),
+            available_time: 99_999,
+        };
+        let wallet_diffs = [
+            BTreeMap::new(),
+            BTreeMap::from([(delegator1, vec![WalletDiff::DelegatedToNode(delegation1)])]),
+            BTreeMap::from([(delegator2, vec![WalletDiff::DelegatedToNode(delegation2)])]),
+            BTreeMap::from([(
+                delegator1,
+                vec![WalletDiff::UndelegatedFromNode(undelegation1)],
+            )]),
+            BTreeMap::from([(
+                delegator2,
+                vec![WalletDiff::UndelegatedFromNode(undelegation2)],
+            )]),
+            BTreeMap::new(),
+            BTreeMap::new(),
+        ];
+        for (block, wallet_diffs) in blocks.iter().zip(wallet_diffs) {
+            assert_eq!(block.wallets_update.as_ref().unwrap(), &wallet_diffs);
+        }
+        let wallets = &blocks[6].state.wallets;
+        let wallet1 = wallets.get(&delegator1).unwrap();
+        assert_eq!(
+            wallet1.nodes.get(&validator).unwrap().amount,
+            U256::from(600)
+        );
+        assert_eq!(
+            wallet1.pending_undelegations.get(&validator),
+            Some(&undelegation1)
+        );
+        let wallet2 = wallets.get(&delegator2).unwrap();
+        assert_eq!(
+            wallet2.nodes.get(&validator).unwrap().amount,
+            U256::from(300)
+        );
+        assert_eq!(
+            wallet2.pending_undelegations.get(&validator),
+            Some(&undelegation2)
+        );
+
+        // The metadata URI of an unlisted validator is not fetched.
+        assert_eq!(*fetcher.0.lock().unwrap(), Vec::<Url>::new());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_exit_and_claim() {
+        let registration = invalid_v2_registration("");
+        let validator = registration.account;
+        let delegator = Address::random();
+        let events = [
+            StakeTableV4Events::ValidatorRegisteredV2(registration),
+            StakeTableV4Events::Delegated(Delegated {
+                delegator,
+                validator,
+                amount: U256::from(1000),
+            }),
+            StakeTableV4Events::ValidatorExit(ValidatorExit { validator }),
+            StakeTableV4Events::ValidatorExitClaimed(ValidatorExitClaimed {
+                delegator,
+                validator,
+                amount: U256::from(1000),
+            }),
+        ]
+        .map(L1Event::from);
+        let blocks = test_event_prefixes(&NoMetadata, &events).await;
+
+        // The exit removes the validator. It was never listed: the node set does not change.
+        let exit = &blocks[2];
+        assert_eq!(blocks[1].state.unlisted.len(), 1);
+        assert!(exit.state.unlisted.is_empty());
+        assert!(exit.state.node_set.is_empty());
+        assert!(exit.node_set_update.as_ref().unwrap().is_empty());
+
+        // The delegator's stake waits for the exit escrow period, as for a listed validator.
+        let pending = PendingWithdrawal {
+            delegator,
+            node: validator,
+            amount: U256::from(1000),
+            available_time: exit.block().timestamp() + exit.block().exit_escrow_period,
+        };
+        assert_eq!(
+            exit.wallets_update.as_ref().unwrap(),
+            &BTreeMap::from([(delegator, vec![WalletDiff::NodeExited(pending)])])
+        );
+        let wallet = exit.state.wallets.get(&delegator).unwrap();
+        assert!(wallet.nodes.is_empty());
+        assert_eq!(wallet.pending_exits.get(&validator), Some(&pending));
+
+        // The delegator claims it.
+        let claim = &blocks[3];
+        let withdrawal = Withdrawal {
+            delegator,
+            node: validator,
+            amount: U256::from(1000),
+        };
+        assert_eq!(
+            claim.wallets_update.as_ref().unwrap(),
+            &BTreeMap::from([(delegator, vec![WalletDiff::NodeExitWithdrawal(withdrawal)])])
+        );
+        let wallet = claim.state.wallets.get(&delegator).unwrap();
+        assert!(wallet.pending_exits.is_empty());
+        assert!(claim.node_set_update.as_ref().unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_exit_v2() {
+        let (_, _, mut registration) = validator_registered_v4_event();
+        registration.slhDsaSig =
+            slh_dsa_proof(&SlhDsaPrivKey::generate().unwrap(), registration.account);
+        let validator = registration.account;
+        let delegator = Address::random();
+        let events = [
+            StakeTableV4Events::ValidatorRegisteredV4(registration),
+            StakeTableV4Events::Delegated(Delegated {
+                delegator,
+                validator,
+                amount: U256::from(1000),
+            }),
+            StakeTableV4Events::ValidatorExitV2(ValidatorExitV2 {
+                validator,
+                unlocksAt: U256::from(5000),
+            }),
+        ]
+        .map(L1Event::from);
+        let blocks = test_event_prefixes(&NoMetadata, &events).await;
+
+        let exit = &blocks[2];
+        assert_eq!(blocks[1].state.unlisted.len(), 1);
+        assert!(exit.state.unlisted.is_empty());
+        assert!(exit.node_set_update.as_ref().unwrap().is_empty());
+        let pending = PendingWithdrawal {
+            delegator,
+            node: validator,
+            amount: U256::from(1000),
+            available_time: 5000,
+        };
+        assert_eq!(
+            exit.wallets_update.as_ref().unwrap(),
+            &BTreeMap::from([(delegator, vec![WalletDiff::NodeExited(pending)])])
+        );
+        let wallet = exit.state.wallets.get(&delegator).unwrap();
+        assert!(wallet.nodes.is_empty());
+        assert_eq!(wallet.pending_exits.get(&validator), Some(&pending));
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_listed_by_consensus_keys_updated_v2() {
+        let registration = invalid_v2_registration("");
+        let validator = registration.account;
+        let uri = "https://testmetadata.com";
+        let new_keys = TestValidator::random_update_keys(validator, registration.commission);
+        let staking_key = BLSPubKey::try_from(new_keys.bls_vk).unwrap();
+        let events = [
+            StakeTableV4Events::ValidatorRegisteredV2(registration),
+            StakeTableV4Events::Delegated(Delegated {
+                delegator: Address::random(),
+                validator,
+                amount: U256::from(1000),
+            }),
+            StakeTableV4Events::CommissionUpdated(CommissionUpdated {
+                validator,
+                timestamp: U256::ZERO,
+                oldCommission: 0,
+                newCommission: 1234,
+            }),
+            StakeTableV4Events::MetadataUriUpdated(MetadataUriUpdated {
+                validator,
+                metadataUri: uri.into(),
+            }),
+            StakeTableV4Events::ConsensusKeysUpdatedV2(ConsensusKeysUpdatedV2::from(&new_keys)),
+        ];
+
+        // The metadata names the new staking key: its content is kept.
+        let block = test_events(&ConstMetadata::with_key(staking_key.into()), events).await;
+
+        // Listed with the new keys, and the stake, commission and metadata URI it had unlisted.
+        let expected = NodeSetEntry {
+            address: validator,
+            staking_key: PubKey::from(staking_key).into(),
+            state_key: schnorr_state_key(&new_keys),
+            stake: U256::from(1000),
+            commission: commission_ratio(1234),
+            metadata: Some(NodeMetadata {
+                uri: uri.parse().unwrap(),
+                content: Some(NodeMetadataContent {
+                    pub_key: staking_key.into(),
+                    ..Default::default()
+                }),
+            }),
+        };
+        assert!(block.state.unlisted.is_empty());
+        assert_eq!(block.state.node_set.len(), 1);
+        assert_eq!(block.state.node_set.get(&validator), Some(&expected));
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
+        );
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_listed_by_consensus_keys_updated_v1() {
+        let registration = ValidatorRegistered {
+            schnorrVk: off_curve_schnorr_key(),
+            ..ValidatorRegistered::from(&TestValidator::random())
+        };
+        let validator = registration.account;
+        let uri = "https://testmetadata.com";
+        let new_keys = TestValidator::random_update_keys(validator, registration.commission);
+        let events = [
+            StakeTableV4Events::ValidatorRegistered(registration),
+            StakeTableV4Events::Delegated(Delegated {
+                delegator: Address::random(),
+                validator,
+                amount: U256::from(1000),
+            }),
+            StakeTableV4Events::CommissionUpdated(CommissionUpdated {
+                validator,
+                timestamp: U256::ZERO,
+                oldCommission: registration.commission,
+                newCommission: 1234,
+            }),
+            StakeTableV4Events::MetadataUriUpdated(MetadataUriUpdated {
+                validator,
+                metadataUri: uri.into(),
+            }),
+            StakeTableV4Events::ConsensusKeysUpdated(ConsensusKeysUpdated::from(&new_keys)),
+        ];
+
+        // The metadata names the registered BLS key, not the new staking key: its content is
+        // dropped, its URI kept.
+        let registered_key = BLSPubKey::try_from(registration.blsVk).unwrap();
+        let block = test_events(&ConstMetadata::with_key(registered_key.into()), events).await;
+
+        let expected = NodeSetEntry {
+            address: validator,
+            staking_key: PubKey::from(BLSPubKey::try_from(new_keys.bls_vk).unwrap()).into(),
+            state_key: schnorr_state_key(&new_keys),
+            stake: U256::from(1000),
+            commission: commission_ratio(1234),
+            metadata: Some(NodeMetadata {
+                uri: uri.parse().unwrap(),
+                content: None,
+            }),
+        };
+        assert!(block.state.unlisted.is_empty());
+        assert_eq!(block.state.node_set.len(), 1);
+        assert_eq!(block.state.node_set.get(&validator), Some(&expected));
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
+        );
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_no_staking_key_listed_by_consensus_keys_updated_v2() {
+        let (_, _, mut registration) = validator_registered_v4_event();
+        registration.slhDsaSig =
+            slh_dsa_proof(&SlhDsaPrivKey::generate().unwrap(), registration.account);
+        let validator = registration.account;
+        let commission = registration.commission;
+        let new_keys = TestValidator::random_update_keys(validator, commission);
+        let events = [
+            StakeTableV4Events::ValidatorRegisteredV4(registration),
+            StakeTableV4Events::ConsensusKeysUpdatedV2(ConsensusKeysUpdatedV2::from(&new_keys)),
+        ];
+        let block = test_events(&NoMetadata, events).await;
+
+        // The new BLS key is its staking key. It has no metadata URI.
+        let expected = NodeSetEntry {
+            address: validator,
+            staking_key: PubKey::from(BLSPubKey::try_from(new_keys.bls_vk).unwrap()).into(),
+            state_key: schnorr_state_key(&new_keys),
+            stake: ESPTokenAmount::ZERO,
+            commission: commission_ratio(commission),
+            metadata: None,
+        };
+        assert!(block.state.unlisted.is_empty());
+        assert_eq!(block.state.node_set.len(), 1);
+        assert_eq!(block.state.node_set.get(&validator), Some(&expected));
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
+        );
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_v4_registration_listed_by_consensus_keys_updated_v4() {
+        let (keys, _, mut registration) = validator_registered_v4_event();
+        registration.schnorrSig = TestValidator::random().schnorr_sig;
+        let validator = registration.account;
+        let commission = registration.commission;
+        let new_keys = keys.randomize_keys();
+        let new_slh_dsa_key = SlhDsaPrivKey::generate().unwrap();
+        let events = [
+            StakeTableV4Events::ValidatorRegisteredV4(registration),
+            StakeTableV4Events::Delegated(Delegated {
+                delegator: Address::random(),
+                validator,
+                amount: U256::from(1000),
+            }),
+            StakeTableV4Events::ConsensusKeysUpdatedV4(key_update_v4(&new_keys, &new_slh_dsa_key)),
+        ];
+        let block = test_events(&NoMetadata, events).await;
+
+        // It has no BLS key: the new SLH-DSA key is its staking key. Its metadata URI is empty.
+        let expected = NodeSetEntry {
+            address: validator,
+            staking_key: slh_dsa_staking_key(&new_slh_dsa_key),
+            state_key: schnorr_state_key(&new_keys),
+            stake: U256::from(1000),
+            commission: commission_ratio(commission),
+            metadata: None,
+        };
+        assert!(block.state.unlisted.is_empty());
+        assert_eq!(block.state.node_set.len(), 1);
+        assert_eq!(block.state.node_set.get(&validator), Some(&expected));
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
+        );
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_v2_registration_listed_by_consensus_keys_updated_v4() {
+        let uri = "https://testmetadata.com";
+        let registration = invalid_v2_registration(uri);
+        let validator = registration.account;
+        let commission = registration.commission;
+        let bls_key = BLSPubKey::try_from(registration.blsVK).unwrap();
+        let new_keys = TestValidator::random_update_keys(validator, commission);
+        let events = [
+            StakeTableV4Events::ValidatorRegisteredV2(registration),
+            StakeTableV4Events::ConsensusKeysUpdatedV4(key_update_v4(
+                &new_keys,
+                &SlhDsaPrivKey::generate().unwrap(),
+            )),
+        ];
+
+        // The metadata names the registered BLS key, which stays its staking key: its content is
+        // kept.
+        let block = test_events(&ConstMetadata::with_key(bls_key.into()), events).await;
+
+        let expected = NodeSetEntry {
+            address: validator,
+            staking_key: PubKey::from(bls_key).into(),
+            state_key: schnorr_state_key(&new_keys),
+            stake: ESPTokenAmount::ZERO,
+            commission: commission_ratio(commission),
+            metadata: Some(NodeMetadata {
+                uri: uri.parse().unwrap(),
+                content: Some(NodeMetadataContent {
+                    pub_key: bls_key.into(),
+                    ..Default::default()
+                }),
+            }),
+        };
+        assert!(block.state.unlisted.is_empty());
+        assert_eq!(block.state.node_set.len(), 1);
+        assert_eq!(block.state.node_set.get(&validator), Some(&expected));
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
+        );
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_no_staking_key_listed_by_consensus_keys_updated_v4() {
+        let (keys, _, mut registration) = validator_registered_v4_event();
+        registration.slhDsaSig =
+            slh_dsa_proof(&SlhDsaPrivKey::generate().unwrap(), registration.account);
+        let validator = registration.account;
+        let commission = registration.commission;
+        let new_keys = keys.randomize_keys();
+        let new_slh_dsa_key = SlhDsaPrivKey::generate().unwrap();
+        let events = [
+            StakeTableV4Events::ValidatorRegisteredV4(registration),
+            StakeTableV4Events::ConsensusKeysUpdatedV4(key_update_v4(&new_keys, &new_slh_dsa_key)),
+        ];
+        let block = test_events(&NoMetadata, events).await;
+
+        let expected = NodeSetEntry {
+            address: validator,
+            staking_key: slh_dsa_staking_key(&new_slh_dsa_key),
+            state_key: schnorr_state_key(&new_keys),
+            stake: ESPTokenAmount::ZERO,
+            commission: commission_ratio(commission),
+            metadata: None,
+        };
+        assert!(block.state.unlisted.is_empty());
+        assert_eq!(block.state.node_set.len(), 1);
+        assert_eq!(block.state.node_set.get(&validator), Some(&expected));
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
+        );
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_no_staking_key_listed_by_slh_dsa_key_updated() {
+        let uri = "https://testmetadata.com";
+        let (keys, _, mut registration) = validator_registered_v4_event();
+        registration.slhDsaSig =
+            slh_dsa_proof(&SlhDsaPrivKey::generate().unwrap(), registration.account);
+        registration.metadataUri = uri.into();
+        let validator = registration.account;
+        let new_slh_dsa_key = SlhDsaPrivKey::generate().unwrap();
+        let staking_key = PubKey::from(SlhDsaPubKey::from(slh_dsa_key_bytes(&new_slh_dsa_key)));
+        let events = [
+            StakeTableV4Events::ValidatorRegisteredV4(registration),
+            StakeTableV4Events::Delegated(Delegated {
+                delegator: Address::random(),
+                validator,
+                amount: U256::from(1000),
+            }),
+            StakeTableV4Events::CommissionUpdated(CommissionUpdated {
+                validator,
+                timestamp: U256::ZERO,
+                oldCommission: 0,
+                newCommission: 1234,
+            }),
+            StakeTableV4Events::SlhDsaKeyUpdated(slh_dsa_key_update(validator, &new_slh_dsa_key)),
+        ];
+
+        // The metadata names the new SLH-DSA key: its content is kept.
+        let block = test_events(&ConstMetadata::with_key(staking_key), events).await;
+
+        // Listed with the new SLH-DSA key as staking key and the Schnorr key of its registration.
+        let expected = NodeSetEntry {
+            address: validator,
+            staking_key: slh_dsa_staking_key(&new_slh_dsa_key),
+            state_key: schnorr_state_key(&keys),
+            stake: U256::from(1000),
+            commission: commission_ratio(1234),
+            metadata: Some(NodeMetadata {
+                uri: uri.parse().unwrap(),
+                content: Some(NodeMetadataContent {
+                    pub_key: staking_key,
+                    ..Default::default()
+                }),
+            }),
+        };
+        assert!(block.state.unlisted.is_empty());
+        assert_eq!(block.state.node_set.len(), 1);
+        assert_eq!(block.state.node_set.get(&validator), Some(&expected));
+        assert_eq!(
+            block.node_set_update.unwrap(),
+            [FullNodeSetDiff::NodeUpdate(Arc::new(expected))]
+        );
+        assert!(block.wallets_update.unwrap().is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_unauthenticated_not_listed_by_slh_dsa_key_updated() {
+        // A V4 registration whose Schnorr proof does not verify, and a V2 registration whose
+        // signature does not verify.
+        let (_, _, mut v4) = validator_registered_v4_event();
+        v4.schnorrSig = TestValidator::random().schnorr_sig;
+        let v2 = invalid_v2_registration("");
+        let expected = unlisted_set([
+            unauthenticated(v4.account, v4.commission, "", None),
+            unlisted_v2(&v2),
+        ]);
+        let updates = [v4.account, v2.account].map(|account| {
+            L1Event::from(StakeTableV4Events::SlhDsaKeyUpdated(slh_dsa_key_update(
+                account,
+                &SlhDsaPrivKey::generate().unwrap(),
+            )))
+        });
+        let events = [
+            L1Event::from(StakeTableV4Events::ValidatorRegisteredV4(v4)),
+            L1Event::from(StakeTableV4Events::ValidatorRegisteredV2(v2)),
+        ]
+        .into_iter()
+        .chain(updates)
+        .collect::<Vec<_>>();
+        let blocks = test_event_prefixes(&NoMetadata, &events).await;
+
+        // An SLH-DSA key update does not authenticate: neither is listed, and neither changes.
+        assert_eq!(blocks[1].state.unlisted, expected);
+        for block in &blocks[2..] {
+            assert_eq!(block.state.unlisted, expected);
+            assert!(block.state.node_set.is_empty());
+            assert!(block.node_set_update.as_ref().unwrap().is_empty());
+            assert!(block.wallets_update.as_ref().unwrap().is_empty());
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_key_update_invalid_proof() {
+        // A V4 registration whose SLH-DSA proof does not verify, with an SLH-DSA key update and a V4
+        // key update whose proofs do not verify.
+        let (keys, _, mut no_staking_key) = validator_registered_v4_event();
+        no_staking_key.slhDsaSig =
+            slh_dsa_proof(&SlhDsaPrivKey::generate().unwrap(), no_staking_key.account);
+        let mut slh_dsa_update =
+            slh_dsa_key_update(no_staking_key.account, &SlhDsaPrivKey::generate().unwrap());
+        slh_dsa_update.slhDsaSig =
+            slh_dsa_proof(&SlhDsaPrivKey::generate().unwrap(), no_staking_key.account);
+        let mut v4_update =
+            key_update_v4(&keys.randomize_keys(), &SlhDsaPrivKey::generate().unwrap());
+        v4_update.schnorrSig = TestValidator::random().schnorr_sig;
+
+        // A V2 registration whose signature does not verify, with a V2 key update whose signature
+        // does not verify.
+        let v2 = invalid_v2_registration("");
+        let mut v2_update = ConsensusKeysUpdatedV2::from(&TestValidator::random_update_keys(
+            v2.account,
+            v2.commission,
+        ));
+        v2_update.blsSig = validator_registered_event(rand::thread_rng()).blsSig;
+
+        // A V1 registration with a Schnorr key that does not parse, with a V1 key update whose BLS
+        // key does not parse.
+        let v1 = ValidatorRegistered {
+            schnorrVk: off_curve_schnorr_key(),
+            ..ValidatorRegistered::from(&TestValidator::random())
+        };
+        let v1_update = ConsensusKeysUpdated {
+            blsVK: off_curve_bls_key(),
+            ..ConsensusKeysUpdated::from(&TestValidator::random_update_keys(
+                v1.account,
+                v1.commission,
+            ))
+        };
+
+        let no_staking_key =
+            L1Event::from(StakeTableV4Events::ValidatorRegisteredV4(no_staking_key));
+        let cases = [
+            (
+                no_staking_key.clone(),
+                L1Event::from(StakeTableV4Events::SlhDsaKeyUpdated(slh_dsa_update)),
+            ),
+            (
+                no_staking_key,
+                L1Event::from(StakeTableV4Events::ConsensusKeysUpdatedV4(v4_update)),
+            ),
+            (
+                L1Event::from(StakeTableV4Events::ValidatorRegisteredV2(v2)),
+                L1Event::from(StakeTableV4Events::ConsensusKeysUpdatedV2(v2_update)),
+            ),
+            (
+                L1Event::from(StakeTableV4Events::ValidatorRegistered(v1)),
+                L1Event::from(StakeTableV4Events::ConsensusKeysUpdated(v1_update)),
+            ),
+        ];
+        for (registration, update) in cases {
+            tracing::info!(?update, "key update that does not verify");
+            let before = test_events(&NoMetadata, [registration.clone()]).await;
+            assert_eq!(before.state.unlisted.len(), 1);
+
+            let block = test_events(&NoMetadata, [registration, update]).await;
+            assert_eq!(block.state.unlisted, before.state.unlisted);
+            assert!(block.state.node_set.is_empty());
+            assert!(block.node_set_update.unwrap().is_empty());
+            assert!(block.wallets_update.unwrap().is_empty());
+        }
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_event_unlisted_events_leave_listed_node_unchanged() {
+        let mut listed = validator_registered_event(rand::thread_rng());
+        listed.metadataUri = "".into();
+        let unlisted = invalid_v2_registration("");
+        let validator = unlisted.account;
+        let delegator = Address::random();
+        let mut key_update = ConsensusKeysUpdatedV2::from(&TestValidator::random_update_keys(
+            validator,
+            unlisted.commission,
+        ));
+        key_update.blsSig = validator_registered_event(rand::thread_rng()).blsSig;
+        let events = [
+            StakeTableV4Events::ValidatorRegisteredV2(listed.clone()),
+            StakeTableV4Events::ValidatorRegisteredV2(unlisted),
+            StakeTableV4Events::Delegated(Delegated {
+                delegator,
+                validator,
+                amount: U256::from(1000),
+            }),
+            StakeTableV4Events::Undelegated(Undelegated {
+                delegator,
+                validator,
+                amount: U256::from(400),
+            }),
+            StakeTableV4Events::CommissionUpdated(CommissionUpdated {
+                validator,
+                timestamp: U256::ZERO,
+                oldCommission: 0,
+                newCommission: 1234,
+            }),
+            StakeTableV4Events::MetadataUriUpdated(MetadataUriUpdated {
+                validator,
+                metadataUri: "https://testmetadata.com".into(),
+            }),
+            StakeTableV4Events::ConsensusKeysUpdatedV2(key_update),
+            StakeTableV4Events::ValidatorExit(ValidatorExit { validator }),
+        ]
+        .map(L1Event::from);
+        let blocks = test_event_prefixes(&NoMetadata, &events).await;
+
+        // After its registration, the listed node stays as it is, and no event changes the node
+        // set.
+        let node = NodeSetEntry::from_event_no_metadata(&listed);
+        for block in &blocks[1..] {
+            assert_eq!(block.state.node_set.len(), 1);
+            assert_eq!(block.state.node_set.get(&listed.account), Some(&node));
+            assert!(block.node_set_update.as_ref().unwrap().is_empty());
+        }
+        assert_eq!(blocks[6].state.unlisted.len(), 1);
+        assert!(blocks[7].state.unlisted.is_empty());
+    }
+
+    #[test_log::test(tokio::test)]
+    async fn test_apply_update_unlisted_whole_set() {
+        let registration = invalid_v2_registration("");
+        let expected = unlisted_set([unlisted_v2(&registration)]);
+        let mut state = Snapshot::empty(block_snapshot(0));
+
+        let event = L1Event::from(StakeTableV4Events::ValidatorRegisteredV2(registration));
+        let update = state
+            .apply(
+                &NoMetadata,
+                block_id(1),
+                block_snapshot(1).timestamp(),
+                [&event],
+            )
+            .await;
+        assert_eq!(state.unlisted, expected);
+        assert_eq!(update.unlisted, expected);
+
+        // A block with no event for it: the update holds the whole set, not a change.
+        let update = state
+            .apply(
+                &NoMetadata,
+                block_id(2),
+                block_snapshot(2).timestamp(),
+                std::iter::empty(),
+            )
+            .await;
+        assert_eq!(state.unlisted, expected);
+        assert_eq!(update.unlisted, expected);
+    }
+
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn test_finalize_unlisted() {
+        let first = unlisted_v2(&invalid_v2_registration(""));
+        let second = unlisted_v2(&invalid_v2_registration("https://testmetadata.com"));
+        let changed = UnlistedValidator {
+            commission: 1234,
+            stake: U256::from(1000),
+            ..first.clone()
+        };
+
+        // Blocks 1, 2 and 3 hold different unlisted sets.
+        let sets = [
+            unlisted_set([first]),
+            unlisted_set([changed, second.clone()]),
+            unlisted_set([second]),
+        ];
+        let mut blocks = vec![BlockData::empty(0)];
+        for (number, set) in (1..).zip(&sets) {
+            let mut block = BlockData::empty(number);
+            block.state.unlisted = set.clone();
+            blocks.push(block);
+        }
+        let state = RwLock::new(from_blocks::<RecordingStorage, NoMetadata>(blocks));
+        let stream = &mut VecStream::default();
+
+        // Finalize block 1.
+        let mut input = BlockInput::empty(4);
+        input.finalized = block_id(1);
+        State::handle_new_head(state.upgradable_read().await, stream, &input)
+            .await
+            .unwrap();
+        let storage = state.read().await.storage.clone();
+        let stored = storage.finalized_snapshot().await.unwrap().unwrap();
+        assert_eq!(stored.block, block_snapshot(1));
+        assert_eq!(stored.unlisted, sets[0]);
+
+        // Finalize blocks 2 and 3 at once: each update holds the set of its block, and the set of
+        // the last one is stored.
+        let mut input = BlockInput::empty(5);
+        input.finalized = block_id(3);
+        State::handle_new_head(state.upgradable_read().await, stream, &input)
+            .await
+            .unwrap();
+        let stored = storage.finalized_snapshot().await.unwrap().unwrap();
+        assert_eq!(stored.block, block_snapshot(3));
+        assert_eq!(stored.unlisted, sets[2]);
+        let updates = storage
+            .updates
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|update| (update.block.number(), update.unlisted.clone()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            updates,
+            [1_u64, 2, 3].into_iter().zip(sets).collect::<Vec<_>>()
+        );
+    }
+
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn test_catchup_unlisted() {
+        let registration = invalid_v2_registration("");
+        let expected = unlisted_set([unlisted_v2(&registration)]);
+        let catchup = CatchupFromEvents::from_blocks([BlockInput::empty(1)
+            .with_event(StakeTableV4Events::ValidatorRegisteredV2(registration))]);
+
+        let storage = MemoryStorage::default();
+        let state = State::new(
+            storage.clone(),
+            NoMetadata,
+            Snapshot::empty(block_snapshot(0)),
+            &catchup,
+            PrometheusMetrics::default(),
+        )
+        .await
+        .unwrap();
+
+        // The caught up state and the stored snapshot both hold the validator.
+        let stored = storage.finalized_snapshot().await.unwrap().unwrap();
+        assert_eq!(stored.block, block_snapshot(1));
+        assert_eq!(stored.unlisted, expected);
+        assert_eq!(state.blocks[0].state.unlisted, expected);
+    }
+
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn test_restart_unlisted_then_key_update_lists_it() {
+        let registration = invalid_v2_registration("");
+        let validator = registration.account;
+        let commission = registration.commission;
+        let expected = unlisted_set([unlisted_v2(&registration)]);
+        let storage = MemoryStorage::default();
+        let stream = &mut VecStream::default();
+
+        // Register the validator in block 1, and finalize block 1 in block 2.
+        let state = RwLock::new(
+            State::new(
+                storage.clone(),
+                NoMetadata,
+                Snapshot::empty(block_snapshot(0)),
+                &NoCatchup,
+                PrometheusMetrics::default(),
+            )
+            .await
+            .unwrap(),
+        );
+        let registered = BlockInput::empty(1)
+            .with_event(StakeTableV4Events::ValidatorRegisteredV2(registration));
+        let mut finalizing = BlockInput::empty(2);
+        finalizing.finalized = block_id(1);
+        for input in [&registered, &finalizing] {
+            State::handle_new_head(state.upgradable_read().await, stream, input)
+                .await
+                .unwrap();
+        }
+        let stored = storage.finalized_snapshot().await.unwrap().unwrap();
+        assert_eq!(stored.block, block_snapshot(1));
+        assert_eq!(stored.unlisted, expected);
+        drop(state);
+
+        // Restart from storage: the state starts with the stored set.
+        let state = State::new(
+            storage.clone(),
+            NoMetadata,
+            Snapshot::empty(block_snapshot(1000)),
+            &NoCatchup,
+            PrometheusMetrics::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(state.blocks.len(), 1);
+        assert_eq!(state.blocks[0].block(), block_snapshot(1));
+        assert_eq!(state.blocks[0].state.unlisted, expected);
+
+        // A key update lists the validator.
+        let new_keys = TestValidator::random_update_keys(validator, commission);
+        let input = BlockInput::empty(2).with_event(StakeTableV4Events::ConsensusKeysUpdatedV2(
+            ConsensusKeysUpdatedV2::from(&new_keys),
+        ));
+        let state = RwLock::new(state);
+        State::handle_new_head(state.upgradable_read().await, stream, &input)
+            .await
+            .unwrap();
+        let state = state.read().await;
+        let block = &state.blocks[1];
+        let node = NodeSetEntry {
+            address: validator,
+            staking_key: PubKey::from(BLSPubKey::try_from(new_keys.bls_vk).unwrap()).into(),
+            state_key: schnorr_state_key(&new_keys),
+            stake: ESPTokenAmount::ZERO,
+            commission: commission_ratio(commission),
+            metadata: None,
+        };
+        assert!(block.state.unlisted.is_empty());
+        assert_eq!(block.state.node_set.get(&validator), Some(&node));
+        assert_eq!(
+            block.node_set_update.as_deref(),
+            Some(&[FullNodeSetDiff::NodeUpdate(Arc::new(node))][..])
+        );
     }
 
     #[test_log::test]

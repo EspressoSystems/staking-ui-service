@@ -3,7 +3,10 @@ use crate::{
     Error, Result,
     input::{
         espresso::{ActiveNode, ActiveNodeSet, EspressoPersistence, RewardDistribution},
-        l1::{L1BlockSnapshot, L1Persistence, NodeSet, Snapshot, Update, Wallet, Wallets},
+        l1::{
+            L1BlockSnapshot, L1Persistence, NodeSet, PendingKeys, Snapshot, UnlistedValidator,
+            UnlistedValidators, Update, Wallet, Wallets,
+        },
     },
     types::{
         common::{
@@ -95,7 +98,8 @@ impl Persistence {
     /// Returns `None` if no snapshot exists (i.e., database is empty).
     /// Otherwise returns the complete state including:
     /// - L1 block info (hash, number, timestamp, exit escrow period)
-    /// - Full node set (all registered validators)
+    /// - Full node set (all listed validators)
+    /// - Unlisted validators (registered, but not in the node set yet)
     /// - All wallet states (delegations, pending withdrawals, claimed rewards)
     #[instrument(skip(self))]
     async fn load_finalized_snapshot(&self) -> Result<Option<Snapshot>> {
@@ -150,6 +154,46 @@ impl Persistence {
                     .context("failed to parse metadata")?,
             };
             node_set.push(node);
+        }
+
+        // Load the validators the node set does not list yet
+        let unlisted_rows =
+            sqlx::query_as::<_, (String, i64, String, String, Option<String>, Option<String>)>(
+                "SELECT address, commission, stake, metadata_uri, bls_key, state_key
+             FROM unlisted_validator",
+            )
+            .fetch_all(tx.as_mut())
+            .await?;
+
+        let mut unlisted = UnlistedValidators::default();
+        for (address, commission, stake, metadata_uri, bls_key, state_key) in unlisted_rows {
+            let address: Address = address
+                .parse()
+                .context("failed to parse unlisted validator address")?;
+            let keys = match state_key {
+                Some(state_key) => PendingKeys::NoStakingKey {
+                    state_key: state_key
+                        .parse()
+                        .context("failed to parse unlisted validator state key")?,
+                },
+                None => PendingKeys::Unauthenticated {
+                    bls_key: bls_key
+                        .map(|key| key.parse())
+                        .transpose()
+                        .context("failed to parse unlisted validator BLS key")?,
+                },
+            };
+            let validator = UnlistedValidator {
+                address,
+                commission: commission
+                    .try_into()
+                    .context("failed to parse unlisted validator commission")?,
+                stake: U256::from_str(&stake)
+                    .context("failed to parse unlisted validator stake")?,
+                metadata_uri,
+                keys,
+            };
+            unlisted.insert(address, validator);
         }
 
         // Load all wallets, delegations and pending withdrawals
@@ -254,6 +298,7 @@ impl Persistence {
             block,
             node_set,
             wallets,
+            unlisted,
         };
 
         tracing::info!(block = ?snapshot.block, "loaded finalized snapshot");
@@ -307,6 +352,39 @@ impl Persistence {
                     .map_err(Into::into);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Replace the stored unlisted validators with `unlisted`.
+    async fn save_unlisted(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        unlisted: &UnlistedValidators,
+    ) -> Result<()> {
+        sqlx::query("DELETE FROM unlisted_validator")
+            .execute(&mut **tx)
+            .await?;
+        for validator in unlisted.values() {
+            let (bls_key, state_key) = match &validator.keys {
+                PendingKeys::Unauthenticated { bls_key } => {
+                    (bls_key.as_ref().map(ToString::to_string), None)
+                }
+                PendingKeys::NoStakingKey { state_key } => (None, Some(state_key.to_string())),
+            };
+            sqlx::query(
+                "INSERT INTO unlisted_validator
+                     (address, commission, stake, metadata_uri, bls_key, state_key)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(validator.address.to_string())
+            .bind(i64::from(validator.commission))
+            .bind(validator.stake.to_string())
+            .bind(validator.metadata_uri.clone())
+            .bind(bls_key)
+            .bind(state_key)
+            .execute(&mut **tx)
+            .await?;
         }
         Ok(())
     }
@@ -609,7 +687,7 @@ impl L1Persistence for Persistence {
     async fn apply_updates(&mut self, updates: Vec<Update>) -> Result<()> {
         let mut tx = self.pool.begin().await?;
 
-        let mut latest_l1_block = None;
+        let mut latest = None;
         for update in &updates {
             // In rare cases, this update or a later one may have already been processed. This can
             // only happen outside the control of this program, since we do have an exclusive lock
@@ -684,11 +762,12 @@ impl L1Persistence for Persistence {
                 }
             }
             tracing::debug!("events applied successfully");
-            latest_l1_block = Some(update.block);
+            latest = Some(update);
         }
 
-        // Update L1 block info to that of the latest new update.
-        if let Some(block) = latest_l1_block {
+        // Update L1 block info and the unlisted validators to those of the latest new update.
+        if let Some(update) = latest {
+            let block = update.block;
             sqlx::query(
                 "UPDATE l1_block SET
              hash = $1,
@@ -704,6 +783,7 @@ impl L1Persistence for Persistence {
             .bind(block.exit_escrow_period as i64)
             .execute(&mut *tx)
             .await?;
+            self.save_unlisted(&mut tx, &update.unlisted).await?;
         }
 
         tx.commit().await?;
@@ -1079,6 +1159,9 @@ mod tests {
     use espresso_types::PubKey;
     use hotshot_types::slh_dsa::SlhDsaPrivKey;
 
+    use crate::input::l1::{PendingKeys, UnlistedValidator, UnlistedValidators};
+    use hotshot_types::light_client::StateKeyPair;
+
     use pretty_assertions::assert_eq;
     use tempfile::TempDir;
 
@@ -1208,6 +1291,7 @@ mod tests {
                 block: block_snapshot(100),
                 node_set_diffs: initial_node_set_diffs,
                 wallet_diffs: initial_wallet_diffs,
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
@@ -1266,6 +1350,7 @@ mod tests {
                 block: block_snapshot(101),
                 node_set_diffs: node_exit_diffs,
                 wallet_diffs: node_exit_wallet_diffs,
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
@@ -1439,6 +1524,7 @@ mod tests {
                 block: updated_block,
                 node_set_diffs,
                 wallet_diffs,
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
@@ -2143,6 +2229,7 @@ mod tests {
                     .map(FullNodeSetDiff::NodeUpdate)
                     .collect(),
                 wallet_diffs: Default::default(),
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
@@ -2166,6 +2253,7 @@ mod tests {
             block: block_snapshot(2),
             node_set_diffs: vec![node_set_diff],
             wallet_diffs: [(wallet, vec![wallet_diff])].into_iter().collect(),
+            unlisted: Default::default(),
         };
         persistence
             .apply_updates(vec![update.clone()])
@@ -2189,6 +2277,7 @@ mod tests {
                     wallet_diffs: [(wallet, vec![WalletDiff::DelegatedToNode(new_delegation)])]
                         .into_iter()
                         .collect(),
+                    unlisted: Default::default(),
                 },
             ])
             .await
@@ -2291,6 +2380,7 @@ mod tests {
                 block: block_snapshot(1),
                 node_set_diffs: vec![FullNodeSetDiff::NodeUpdate(Arc::new(node.clone()))],
                 wallet_diffs: Default::default(),
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
@@ -2340,6 +2430,7 @@ mod tests {
                 block: block_snapshot(1),
                 node_set_diffs: vec![FullNodeSetDiff::NodeUpdate(Arc::new(node.clone()))],
                 wallet_diffs: Default::default(),
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
@@ -2350,5 +2441,210 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(snapshot.node_set[&node.address], node);
+    }
+
+    /// One unlisted validator of each kind, with large stakes, and with and without a metadata URI.
+    fn unlisted_validators() -> [UnlistedValidator; 3] {
+        [
+            UnlistedValidator {
+                address: Address::random(),
+                commission: 0,
+                stake: U256::MAX,
+                metadata_uri: "https://www.espressosys.com/metadata/".into(),
+                keys: PendingKeys::Unauthenticated {
+                    bls_key: Some(BLSPubKey::generated_from_seed_indexed(Default::default(), 7).0),
+                },
+            },
+            UnlistedValidator {
+                address: Address::random(),
+                commission: 10_000,
+                stake: ESPTokenAmount::ZERO,
+                metadata_uri: String::new(),
+                keys: PendingKeys::Unauthenticated { bls_key: None },
+            },
+            UnlistedValidator {
+                address: Address::random(),
+                commission: 1234,
+                stake: U256::from(123_456_789_012_345_678_901_234_567_890_u128),
+                metadata_uri: "notarealuri".into(),
+                keys: PendingKeys::NoStakingKey {
+                    state_key: StateKeyPair::generate_from_seed_indexed([7; 32], 0).ver_key(),
+                },
+            },
+        ]
+    }
+
+    /// The set of `validators`.
+    fn unlisted_set(validators: impl IntoIterator<Item = UnlistedValidator>) -> UnlistedValidators {
+        let mut set = UnlistedValidators::default();
+        for validator in validators {
+            set.insert(validator.address, validator);
+        }
+        set
+    }
+
+    /// An update for block `number` that changes only the unlisted validators.
+    fn unlisted_update(number: u64, unlisted: UnlistedValidators) -> Update {
+        Update {
+            block: block_snapshot(number),
+            node_set_diffs: vec![],
+            wallet_diffs: Default::default(),
+            unlisted,
+        }
+    }
+
+    /// A new database at `options`, with the genesis block 0.
+    async fn unlisted_persistence(options: &PersistenceOptions) -> Persistence {
+        let mut persistence = Persistence::new(options).await.unwrap();
+        persistence
+            .save_genesis(Snapshot::empty(block_snapshot(0)))
+            .await
+            .unwrap();
+        persistence
+    }
+
+    /// The finalized snapshot stored in `persistence`.
+    async fn stored_snapshot(persistence: &Persistence) -> Snapshot {
+        persistence.finalized_snapshot().await.unwrap().unwrap()
+    }
+
+    /// The unlisted validators of an update are stored, and loaded back unchanged, also after the
+    /// database is opened again.
+    #[test_log::test(tokio::test)]
+    async fn test_unlisted_round_trip() {
+        let temp_dir = TempDir::new().unwrap();
+        let options = PersistenceOptions {
+            path: temp_dir.path().join("test.db"),
+            max_connections: 5,
+        };
+        let mut persistence = unlisted_persistence(&options).await;
+
+        let node = make_node(0);
+        let unlisted = unlisted_set(unlisted_validators());
+        persistence
+            .apply_updates(vec![Update {
+                node_set_diffs: vec![FullNodeSetDiff::NodeUpdate(Arc::new(node.clone()))],
+                ..unlisted_update(1, unlisted.clone())
+            }])
+            .await
+            .unwrap();
+
+        let snapshot = stored_snapshot(&persistence).await;
+        assert_eq!(snapshot.block, block_snapshot(1));
+        assert_eq!(snapshot.unlisted, unlisted);
+        assert_eq!(snapshot.node_set.len(), 1);
+        assert_eq!(snapshot.node_set.get(&node.address), Some(&node));
+
+        drop(persistence);
+        let persistence = Persistence::new(&options).await.unwrap();
+        assert_eq!(stored_snapshot(&persistence).await.unlisted, unlisted);
+    }
+
+    /// Each update replaces the stored unlisted validators with its own set.
+    #[test_log::test(tokio::test)]
+    async fn test_unlisted_replaced_by_later_update() {
+        let temp_dir = TempDir::new().unwrap();
+        let options = PersistenceOptions {
+            path: temp_dir.path().join("test.db"),
+            max_connections: 5,
+        };
+        let mut persistence = unlisted_persistence(&options).await;
+        let [a, b, c] = unlisted_validators();
+
+        persistence
+            .apply_updates(vec![unlisted_update(
+                1,
+                unlisted_set([a.clone(), b.clone(), c.clone()]),
+            )])
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_snapshot(&persistence).await.unlisted,
+            unlisted_set([a.clone(), b.clone(), c.clone()])
+        );
+
+        // `b` leaves the set and `a` changes.
+        let changed = UnlistedValidator {
+            commission: 500,
+            stake: U256::from(1000),
+            metadata_uri: "https://www.espressosys.com/other/".into(),
+            keys: PendingKeys::NoStakingKey {
+                state_key: StateKeyPair::generate_from_seed_indexed([8; 32], 0).ver_key(),
+            },
+            ..a.clone()
+        };
+        persistence
+            .apply_updates(vec![unlisted_update(
+                2,
+                unlisted_set([changed.clone(), c.clone()]),
+            )])
+            .await
+            .unwrap();
+        assert_eq!(
+            stored_snapshot(&persistence).await.unlisted,
+            unlisted_set([changed.clone(), c.clone()])
+        );
+
+        // Of several updates, the set of the last one is stored.
+        persistence
+            .apply_updates(vec![
+                unlisted_update(3, unlisted_set([b.clone()])),
+                unlisted_update(4, unlisted_set([changed.clone()])),
+            ])
+            .await
+            .unwrap();
+        let snapshot = stored_snapshot(&persistence).await;
+        assert_eq!(snapshot.block, block_snapshot(4));
+        assert_eq!(snapshot.unlisted, unlisted_set([changed]));
+
+        // An empty set empties the stored one.
+        persistence
+            .apply_updates(vec![unlisted_update(5, UnlistedValidators::default())])
+            .await
+            .unwrap();
+        assert!(stored_snapshot(&persistence).await.unlisted.is_empty());
+    }
+
+    /// An update that is skipped, because its block is not newer than the stored one, does not
+    /// change the stored unlisted validators.
+    #[test_log::test(tokio::test)]
+    async fn test_unlisted_skipped_update_keeps_stored_set() {
+        let temp_dir = TempDir::new().unwrap();
+        let options = PersistenceOptions {
+            path: temp_dir.path().join("test.db"),
+            max_connections: 5,
+        };
+        let mut persistence = unlisted_persistence(&options).await;
+        let [a, b, c] = unlisted_validators();
+        let stored = unlisted_set([a]);
+
+        persistence
+            .apply_updates(vec![unlisted_update(2, stored.clone())])
+            .await
+            .unwrap();
+        assert_eq!(stored_snapshot(&persistence).await.unlisted, stored);
+
+        // The same block again, and an older block.
+        for number in [2, 1] {
+            persistence
+                .apply_updates(vec![unlisted_update(number, unlisted_set([b.clone()]))])
+                .await
+                .unwrap();
+            let snapshot = stored_snapshot(&persistence).await;
+            assert_eq!(snapshot.block, block_snapshot(2));
+            assert_eq!(snapshot.unlisted, stored);
+        }
+
+        // A skipped update followed by a new one: the set of the new one is stored.
+        persistence
+            .apply_updates(vec![
+                unlisted_update(2, unlisted_set([b])),
+                unlisted_update(3, unlisted_set([c.clone()])),
+            ])
+            .await
+            .unwrap();
+        let snapshot = stored_snapshot(&persistence).await;
+        assert_eq!(snapshot.block, block_snapshot(3));
+        assert_eq!(snapshot.unlisted, unlisted_set([c]));
     }
 }
