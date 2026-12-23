@@ -1460,10 +1460,11 @@ mod test {
         state
     }
 
-    /// Check consistency between the [`NodeSet`] used by this service and the [`StakeTableState`]
-    /// used by consensus.
-    fn check_stake_table_consistency(nodes: &NodeSet, stake_table: &StakeTableState) {
+    /// Check consistency between the [`Snapshot`] of this service and the [`StakeTableState`] used
+    /// by consensus.
+    fn check_stake_table_consistency(snapshot: &Snapshot, stake_table: &StakeTableState) {
         tracing::debug!("checking state consistency");
+        let nodes = &snapshot.node_set;
         // The node set holds the validators the node can take into a stake table: authenticated,
         // with a Schnorr key and a BLS or an SLH-DSA key.
         let validators: HashMap<Address, AuthenticatedValidator<BLSPubKey>> = stake_table
@@ -1486,6 +1487,30 @@ mod test {
                 .or_else(|| validator.consensus_key(SchemeId::SlhDsa))
                 .unwrap();
             assert_eq!(node.staking_key, staking_key.into());
+        }
+
+        // The unlisted validators are the other validators the node keeps.
+        let others = stake_table
+            .validators()
+            .values()
+            .filter(|v| AuthenticatedValidator::try_from(*v).is_err())
+            .collect::<Vec<_>>();
+        assert_eq!(others.len(), snapshot.unlisted.len());
+        for validator in others {
+            let unlisted = &snapshot.unlisted[&validator.account];
+            assert_eq!(unlisted.address, validator.account);
+            assert_eq!(unlisted.commission, validator.commission);
+            assert_eq!(unlisted.stake, validator.stake);
+            let keys = if validator.authenticated {
+                PendingKeys::NoStakingKey {
+                    state_key: validator.state_ver_key.clone().unwrap(),
+                }
+            } else {
+                PendingKeys::Unauthenticated {
+                    bls_key: validator.stake_table_key,
+                }
+            };
+            assert_eq!(unlisted.keys, keys);
         }
     }
 
@@ -1796,7 +1821,7 @@ mod test {
                 "updated StakeTableState",
             );
 
-            check_stake_table_consistency(&block.state.node_set, &state);
+            check_stake_table_consistency(&block.state, &state);
         }
 
         tracing::info!(
@@ -2138,10 +2163,11 @@ mod test {
                 if !matches!(stake_table.apply_event(stake_table_event), Ok(Ok(_))) {
                     // This event was invalid and should not have changed the stake table.
                     assert_eq!(next.state.node_set, curr.state.node_set);
+                    assert_eq!(next.state.unlisted, curr.state.unlisted);
                     assert!(node_set_update.is_empty());
                     assert!(wallets_update.is_empty());
                 }
-                check_stake_table_consistency(&next.state.node_set, &stake_table);
+                check_stake_table_consistency(&next.state, &stake_table);
             }
 
             curr = next;

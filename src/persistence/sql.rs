@@ -1208,6 +1208,7 @@ mod tests {
                 block: block_snapshot(100),
                 node_set_diffs: initial_node_set_diffs,
                 wallet_diffs: initial_wallet_diffs,
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
@@ -1266,6 +1267,7 @@ mod tests {
                 block: block_snapshot(101),
                 node_set_diffs: node_exit_diffs,
                 wallet_diffs: node_exit_wallet_diffs,
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
@@ -1439,6 +1441,7 @@ mod tests {
                 block: updated_block,
                 node_set_diffs,
                 wallet_diffs,
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
@@ -2143,6 +2146,7 @@ mod tests {
                     .map(FullNodeSetDiff::NodeUpdate)
                     .collect(),
                 wallet_diffs: Default::default(),
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
@@ -2166,6 +2170,7 @@ mod tests {
             block: block_snapshot(2),
             node_set_diffs: vec![node_set_diff],
             wallet_diffs: [(wallet, vec![wallet_diff])].into_iter().collect(),
+            unlisted: Default::default(),
         };
         persistence
             .apply_updates(vec![update.clone()])
@@ -2189,6 +2194,7 @@ mod tests {
                     wallet_diffs: [(wallet, vec![WalletDiff::DelegatedToNode(new_delegation)])]
                         .into_iter()
                         .collect(),
+                    unlisted: Default::default(),
                 },
             ])
             .await
@@ -2291,6 +2297,7 @@ mod tests {
                 block: block_snapshot(1),
                 node_set_diffs: vec![FullNodeSetDiff::NodeUpdate(Arc::new(node.clone()))],
                 wallet_diffs: Default::default(),
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
@@ -2340,6 +2347,7 @@ mod tests {
                 block: block_snapshot(1),
                 node_set_diffs: vec![FullNodeSetDiff::NodeUpdate(Arc::new(node.clone()))],
                 wallet_diffs: Default::default(),
+                unlisted: Default::default(),
             }])
             .await
             .unwrap();
