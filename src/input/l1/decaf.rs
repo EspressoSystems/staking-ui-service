@@ -92,6 +92,16 @@ mod test {
         metrics::PrometheusMetrics,
     };
 
+    /// The embedded events were written from the StakeTable V3 bindings. They read into the V4
+    /// bindings and write back the same JSON, so the file needs no regeneration.
+    #[test_log::test]
+    fn test_events_json_reads_into_v4_bindings_unchanged() {
+        let json = include_str!("decaf_v1_events.json");
+        let blocks: Vec<Block> = serde_json::from_str(json).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_value(&blocks).unwrap(), expected);
+    }
+
     #[test_log::test]
     fn test_events_embed_ok() {
         let mut delegated = 0;
