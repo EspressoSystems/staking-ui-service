@@ -667,7 +667,7 @@ mod tests {
     use committable::Committable;
     use espresso_types::v0::StakeTableState;
     use futures::StreamExt;
-    use hotshot_contract_adapter::sol_types::StakeTableV3::{
+    use hotshot_contract_adapter::sol_types::StakeTableV4::{
         CommissionUpdated, ConsensusKeysUpdated, ConsensusKeysUpdatedV2, Delegated, Undelegated,
         UndelegatedV2, ValidatorExit, ValidatorExitClaimed, ValidatorExitV2, ValidatorRegistered,
         ValidatorRegisteredV2, ValidatorRegisteredV3, WithdrawalClaimed,
@@ -956,7 +956,7 @@ mod tests {
 
             for event in &block_input.events {
                 match event {
-                    L1Event::StakeTable(_) | L1Event::StakeTableV4(_) => {
+                    L1Event::StakeTable(_) => {
                         found_stake_event = true;
                         break 'outer;
                     }
@@ -1031,8 +1031,7 @@ mod tests {
                             }
                         }
                     }
-                    // The test deploys StakeTable V3, which emits no V4 events.
-                    L1Event::Reward(_) | L1Event::StakeTableV4(_) => {}
+                    L1Event::Reward(_) => {}
                 }
             }
         }
@@ -1124,8 +1123,7 @@ mod tests {
                             tracing::info!(%event, "skipping irrelevant contract event");
                         }
                     }
-                    // The test deploys StakeTable V3, which emits no V4 events.
-                    L1Event::Reward(_) | L1Event::StakeTableV4(_) => {}
+                    L1Event::Reward(_) => {}
                 }
             }
         }

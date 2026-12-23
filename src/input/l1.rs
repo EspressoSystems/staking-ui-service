@@ -1408,7 +1408,7 @@ mod test {
         StakeTableState,
         v0_3::{AuthenticatedValidator, StakeTableEvent},
     };
-    use hotshot_contract_adapter::sol_types::StakeTableV3::{
+    use hotshot_contract_adapter::sol_types::StakeTableV4::{
         Delegated, ExitEscrowPeriodUpdated, MetadataUriUpdated, P2pAddrUpdated, Undelegated,
         ValidatorExit, ValidatorExitClaimed, ValidatorRegisteredV2, WithdrawalClaimed,
         X25519KeyUpdated,
@@ -1658,7 +1658,7 @@ mod test {
         // the x25519 key and p2p address.
         let event = validator_registered_v3_event(StdRng::seed_from_u64(0));
         let input = BlockInput::empty(1)
-            .with_event(StakeTableV3Events::ValidatorRegisteredV3(event.clone()));
+            .with_event(StakeTableV4Events::ValidatorRegisteredV3(event.clone()));
         let block = BlockData::empty(0).next(&NoMetadata, &input).await;
 
         let node = block
@@ -1683,14 +1683,14 @@ mod test {
 
         // The V3-only X25519KeyUpdated and P2pAddrUpdated events carry networking data the service
         // ignores. Applying them must not panic and must not change the node set.
-        let x25519 = BlockInput::empty(2).with_event(StakeTableV3Events::X25519KeyUpdated(
+        let x25519 = BlockInput::empty(2).with_event(StakeTableV4Events::X25519KeyUpdated(
             X25519KeyUpdated {
                 validator: event.account,
                 x25519Key: FixedBytes::<32>::with_last_byte(2),
             },
         ));
         let p2p =
-            BlockInput::empty(3).with_event(StakeTableV3Events::P2pAddrUpdated(P2pAddrUpdated {
+            BlockInput::empty(3).with_event(StakeTableV4Events::P2pAddrUpdated(P2pAddrUpdated {
                 validator: event.account,
                 p2pAddr: "/ip4/127.0.0.1/tcp/5678".into(),
             }));
@@ -1707,7 +1707,7 @@ mod test {
         // produce a node.
         let event = validator_registered_event(StdRng::seed_from_u64(1));
         let input = BlockInput::empty(1)
-            .with_event(StakeTableV3Events::ValidatorRegisteredV2(event.clone()));
+            .with_event(StakeTableV4Events::ValidatorRegisteredV2(event.clone()));
         let block = BlockData::empty(0).next(&NoMetadata, &input).await;
 
         let node = block
@@ -1740,7 +1740,7 @@ mod test {
             schnorrVk: v2.schnorrVK,
             commission: v2.commission,
         };
-        let input = BlockInput::empty(1).with_event(StakeTableV3Events::ValidatorRegistered(event));
+        let input = BlockInput::empty(1).with_event(StakeTableV4Events::ValidatorRegistered(event));
         let block = BlockData::empty(0).next(&NoMetadata, &input).await;
 
         let node = block
@@ -2154,11 +2154,6 @@ mod test {
     fn node_stake_table_event(event: &L1Event) -> Option<StakeTableEvent> {
         match event {
             L1Event::StakeTable(ev) => StakeTableEvent::try_from(ev.as_ref().clone()).ok(),
-            L1Event::StakeTableV4(ev) => Some(match ev.as_ref().clone() {
-                StakeTableV4OnlyEvent::ValidatorRegistered(e) => e.into(),
-                StakeTableV4OnlyEvent::SlhDsaKeyUpdated(e) => e.into(),
-                StakeTableV4OnlyEvent::ConsensusKeysUpdated(e) => e.into(),
-            }),
             L1Event::Reward(_) => None,
         }
     }
@@ -2169,7 +2164,7 @@ mod test {
         event.metadataUri = "".into();
         let block = test_events(
             &NoMetadata,
-            [StakeTableV3Events::ValidatorRegisteredV2(event.clone())],
+            [StakeTableV4Events::ValidatorRegisteredV2(event.clone())],
         )
         .await;
         let expected = NodeSetEntry::from_event_no_metadata(&event);
@@ -2190,7 +2185,7 @@ mod test {
 
         let block = test_events(
             &NoMetadata,
-            [StakeTableV3Events::ValidatorRegisteredV2(event)],
+            [StakeTableV4Events::ValidatorRegisteredV2(event)],
         )
         .await;
         assert_eq!(block.state.node_set.len(), 0);
@@ -2205,7 +2200,7 @@ mod test {
 
         let block = test_events(
             &NoMetadata,
-            [StakeTableV3Events::ValidatorRegisteredV2(event)],
+            [StakeTableV4Events::ValidatorRegisteredV2(event)],
         )
         .await;
         assert_eq!(block.state.node_set.len(), 0);
@@ -2217,8 +2212,8 @@ mod test {
         let next = test_events(
             &NoMetadata,
             [
-                StakeTableV3Events::ValidatorRegisteredV2(node.clone()),
-                StakeTableV3Events::ValidatorExit(ValidatorExit {
+                StakeTableV4Events::ValidatorRegisteredV2(node.clone()),
+                StakeTableV4Events::ValidatorExit(ValidatorExit {
                     validator: node.account,
                 }),
             ],
@@ -2238,7 +2233,7 @@ mod test {
     async fn test_event_validator_exit_invalid_not_found() {
         test_events(
             &NoMetadata,
-            [StakeTableV3Events::ValidatorExit(ValidatorExit {
+            [StakeTableV4Events::ValidatorExit(ValidatorExit {
                 validator: Address::random(),
             })],
         )
@@ -2251,7 +2246,7 @@ mod test {
         node.metadataUri = "".into();
         let block = test_events(
             &NoMetadata,
-            [StakeTableV3Events::ValidatorRegisteredV2(node.clone())],
+            [StakeTableV4Events::ValidatorRegisteredV2(node.clone())],
         )
         .await;
         assert_eq!(block.state.node_set[&node.account].metadata, None);
@@ -2263,7 +2258,7 @@ mod test {
         node.metadataUri = "https://testmetadata.com".to_string();
         let block: BlockData = test_events(
             &ConstMetadata::with_key(PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap())),
-            [StakeTableV3Events::ValidatorRegisteredV2(node.clone())],
+            [StakeTableV4Events::ValidatorRegisteredV2(node.clone())],
         )
         .await;
         assert_eq!(
@@ -2285,7 +2280,7 @@ mod test {
         let block: BlockData = test_events(
             // Use default metadata, not one with a public key corresponding to this node.
             &ConstMetadata::default(),
-            [StakeTableV3Events::ValidatorRegisteredV2(node.clone())],
+            [StakeTableV4Events::ValidatorRegisteredV2(node.clone())],
         )
         .await;
         assert_eq!(
@@ -2304,8 +2299,8 @@ mod test {
         let block = test_events(
             &ConstMetadata::default(),
             [
-                StakeTableV3Events::ValidatorRegisteredV2(node.clone()),
-                StakeTableV3Events::MetadataUriUpdated(MetadataUriUpdated {
+                StakeTableV4Events::ValidatorRegisteredV2(node.clone()),
+                StakeTableV4Events::MetadataUriUpdated(MetadataUriUpdated {
                     validator: node.account,
                     metadataUri: "".to_string(),
                 }),
@@ -2324,8 +2319,8 @@ mod test {
         let block = test_events(
             &ConstMetadata::with_key(PubKey::from(BLSPubKey::try_from(node.blsVK).unwrap())),
             [
-                StakeTableV3Events::ValidatorRegisteredV2(node.clone()),
-                StakeTableV3Events::MetadataUriUpdated(MetadataUriUpdated {
+                StakeTableV4Events::ValidatorRegisteredV2(node.clone()),
+                StakeTableV4Events::MetadataUriUpdated(MetadataUriUpdated {
                     validator: node.account,
                     metadataUri: uri.to_string(),
                 }),
@@ -2354,8 +2349,8 @@ mod test {
             // Use default metadata, not one with a public key corresponding to this node.
             &ConstMetadata::default(),
             [
-                StakeTableV3Events::ValidatorRegisteredV2(node.clone()),
-                StakeTableV3Events::MetadataUriUpdated(MetadataUriUpdated {
+                StakeTableV4Events::ValidatorRegisteredV2(node.clone()),
+                StakeTableV4Events::MetadataUriUpdated(MetadataUriUpdated {
                     validator: node.account,
                     metadataUri: uri.to_string(),
                 }),
@@ -2375,7 +2370,7 @@ mod test {
     async fn test_exit_escrow_period_updated() {
         let block = test_events(
             &NoMetadata,
-            [StakeTableV3Events::ExitEscrowPeriodUpdated(
+            [StakeTableV4Events::ExitEscrowPeriodUpdated(
                 ExitEscrowPeriodUpdated {
                     newExitEscrowPeriod: 12345,
                 },
@@ -2392,13 +2387,13 @@ mod test {
         node.metadataUri = "".into();
 
         let input = BlockInput::empty(1)
-            .with_event(StakeTableV3Events::ValidatorRegisteredV2(node.clone()))
-            .with_event(StakeTableV3Events::ExitEscrowPeriodUpdated(
+            .with_event(StakeTableV4Events::ValidatorRegisteredV2(node.clone()))
+            .with_event(StakeTableV4Events::ExitEscrowPeriodUpdated(
                 ExitEscrowPeriodUpdated {
                     newExitEscrowPeriod: genesis.block().exit_escrow_period + 100,
                 },
             ))
-            .with_event(StakeTableV3Events::ValidatorExit(ValidatorExit {
+            .with_event(StakeTableV4Events::ValidatorExit(ValidatorExit {
                 validator: node.account,
             }));
         let block = genesis.next(&NoMetadata, &input).await;
@@ -2431,8 +2426,8 @@ mod test {
 
         // Register validator and delegate
         let events = vec![
-            StakeTableV3Events::ValidatorRegisteredV2(validator_reg.clone()),
-            StakeTableV3Events::Delegated(Delegated {
+            StakeTableV4Events::ValidatorRegisteredV2(validator_reg.clone()),
+            StakeTableV4Events::Delegated(Delegated {
                 delegator,
                 validator: validator_address,
                 amount: U256::from(1000),
@@ -2454,7 +2449,7 @@ mod test {
         let block2 = block1
             .next(
                 &NoMetadata,
-                &BlockInput::empty(2).with_event(StakeTableV3Events::Undelegated(Undelegated {
+                &BlockInput::empty(2).with_event(StakeTableV4Events::Undelegated(Undelegated {
                     delegator,
                     validator: validator_address,
                     amount: U256::from(400),
@@ -2484,7 +2479,7 @@ mod test {
         let block3 = block2
             .next(
                 &NoMetadata,
-                &BlockInput::empty(3).with_event(StakeTableV3Events::ValidatorExit(
+                &BlockInput::empty(3).with_event(StakeTableV4Events::ValidatorExit(
                     ValidatorExit {
                         validator: validator_address,
                     },
@@ -2514,7 +2509,7 @@ mod test {
         let block4 = block3
             .next(
                 &NoMetadata,
-                &BlockInput::empty(4).with_event(StakeTableV3Events::WithdrawalClaimed(
+                &BlockInput::empty(4).with_event(StakeTableV4Events::WithdrawalClaimed(
                     WithdrawalClaimed {
                         delegator,
                         validator: validator_address,
@@ -2539,7 +2534,7 @@ mod test {
         let block5 = block4
             .next(
                 &NoMetadata,
-                &BlockInput::empty(5).with_event(StakeTableV3Events::ValidatorExitClaimed(
+                &BlockInput::empty(5).with_event(StakeTableV4Events::ValidatorExitClaimed(
                     ValidatorExitClaimed {
                         delegator,
                         validator: validator_address,
@@ -2637,7 +2632,7 @@ mod test {
             .next(
                 &NoMetadata,
                 &BlockInput::empty(1)
-                    .with_event(StakeTableV3Events::ValidatorRegisteredV2(node.clone())),
+                    .with_event(StakeTableV4Events::ValidatorRegisteredV2(node.clone())),
             )
             .await;
         assert_eq!(
@@ -2818,7 +2813,7 @@ mod test {
                 &fetcher,
                 block_id(METADATA_REFRESH_BLOCKS),
                 12 * METADATA_REFRESH_BLOCKS,
-                [&StakeTableV3Events::MetadataUriUpdated(MetadataUriUpdated {
+                [&StakeTableV4Events::MetadataUriUpdated(MetadataUriUpdated {
                     validator: node.address,
                     metadataUri: after.uri.to_string(),
                 })
@@ -2840,7 +2835,7 @@ mod test {
         let (validator, slh_dsa_key, event) = validator_registered_v4_event();
         let block = test_events(
             &NoMetadata,
-            [StakeTableV4OnlyEvent::ValidatorRegistered(event.clone())],
+            [StakeTableV4Events::ValidatorRegisteredV4(event.clone())],
         )
         .await;
 
@@ -2872,7 +2867,7 @@ mod test {
 
         let block = test_events(
             &NoMetadata,
-            [StakeTableV4OnlyEvent::ValidatorRegistered(event)],
+            [StakeTableV4Events::ValidatorRegisteredV4(event)],
         )
         .await;
         assert!(block.state.node_set.is_empty());
@@ -2889,7 +2884,7 @@ mod test {
 
         let block = test_events(
             &NoMetadata,
-            [StakeTableV4OnlyEvent::ValidatorRegistered(event)],
+            [StakeTableV4Events::ValidatorRegisteredV4(event)],
         )
         .await;
         assert!(block.state.node_set.is_empty());
@@ -2906,7 +2901,7 @@ mod test {
         let pub_key = PubKey::from(SlhDsaPubKey::from(slh_dsa_key_bytes(&slh_dsa_key)));
         let block = test_events(
             &ConstMetadata::with_key(pub_key),
-            [StakeTableV4OnlyEvent::ValidatorRegistered(event.clone())],
+            [StakeTableV4Events::ValidatorRegisteredV4(event.clone())],
         )
         .await;
 
@@ -2943,7 +2938,7 @@ mod test {
             tracing::info!(%pub_key, "metadata naming another key");
             let block = test_events(
                 &ConstMetadata::with_key(pub_key),
-                [StakeTableV4OnlyEvent::ValidatorRegistered(event.clone())],
+                [StakeTableV4Events::ValidatorRegisteredV4(event.clone())],
             )
             .await;
             assert_eq!(
@@ -2961,13 +2956,13 @@ mod test {
         let (_, _, event) = validator_registered_v4_event();
         let validator = event.account;
         let delegator = Address::random();
-        let registered = L1Event::from(StakeTableV4OnlyEvent::ValidatorRegistered(event));
-        let delegated = L1Event::from(StakeTableV3Events::Delegated(Delegated {
+        let registered = L1Event::from(StakeTableV4Events::ValidatorRegisteredV4(event));
+        let delegated = L1Event::from(StakeTableV4Events::Delegated(Delegated {
             delegator,
             validator,
             amount: U256::from(1000),
         }));
-        let undelegated = L1Event::from(StakeTableV3Events::Undelegated(Undelegated {
+        let undelegated = L1Event::from(StakeTableV4Events::Undelegated(Undelegated {
             delegator,
             validator,
             amount: U256::from(400),
@@ -3016,8 +3011,8 @@ mod test {
     #[test_log::test(tokio::test)]
     async fn test_event_v4_slh_dsa_key_updated_unknown_validator() {
         let (_, _, event) = validator_registered_v4_event();
-        let registered = L1Event::from(StakeTableV4OnlyEvent::ValidatorRegistered(event));
-        let update = L1Event::from(StakeTableV4OnlyEvent::SlhDsaKeyUpdated(slh_dsa_key_update(
+        let registered = L1Event::from(StakeTableV4Events::ValidatorRegisteredV4(event));
+        let update = L1Event::from(StakeTableV4Events::SlhDsaKeyUpdated(slh_dsa_key_update(
             Address::random(),
             &SlhDsaPrivKey::generate().unwrap(),
         )));
@@ -3041,8 +3036,8 @@ mod test {
         let block = test_events(
             &NoMetadata,
             [
-                StakeTableV4OnlyEvent::ValidatorRegistered(event),
-                StakeTableV4OnlyEvent::SlhDsaKeyUpdated(update),
+                StakeTableV4Events::ValidatorRegisteredV4(event),
+                StakeTableV4Events::SlhDsaKeyUpdated(update),
             ],
         )
         .await;
@@ -3064,8 +3059,8 @@ mod test {
         let block = test_events(
             &NoMetadata,
             [
-                L1Event::from(StakeTableV3Events::ValidatorRegisteredV2(node.clone())),
-                L1Event::from(StakeTableV4OnlyEvent::SlhDsaKeyUpdated(update)),
+                L1Event::from(StakeTableV4Events::ValidatorRegisteredV2(node.clone())),
+                L1Event::from(StakeTableV4Events::SlhDsaKeyUpdated(update)),
             ],
         )
         .await;
@@ -3085,14 +3080,14 @@ mod test {
         let fetcher = ConstMetadata::with_key(PubKey::from(SlhDsaPubKey::from(slh_dsa_key_bytes(
             &slh_dsa_key,
         ))));
-        let registered = L1Event::from(StakeTableV4OnlyEvent::ValidatorRegistered(event));
-        let delegated = L1Event::from(StakeTableV3Events::Delegated(Delegated {
+        let registered = L1Event::from(StakeTableV4Events::ValidatorRegisteredV4(event));
+        let delegated = L1Event::from(StakeTableV4Events::Delegated(Delegated {
             delegator: Address::random(),
             validator: account,
             amount: U256::from(1000),
         }));
         let new_key = SlhDsaPrivKey::generate().unwrap();
-        let update = L1Event::from(StakeTableV4OnlyEvent::SlhDsaKeyUpdated(slh_dsa_key_update(
+        let update = L1Event::from(StakeTableV4Events::SlhDsaKeyUpdated(slh_dsa_key_update(
             account, &new_key,
         )));
 
@@ -3118,8 +3113,8 @@ mod test {
     #[test_log::test(tokio::test)]
     async fn test_event_v4_consensus_keys_updated_unknown_validator() {
         let (_, _, event) = validator_registered_v4_event();
-        let registered = L1Event::from(StakeTableV4OnlyEvent::ValidatorRegistered(event));
-        let update = L1Event::from(StakeTableV4OnlyEvent::ConsensusKeysUpdated(key_update_v4(
+        let registered = L1Event::from(StakeTableV4Events::ValidatorRegisteredV4(event));
+        let update = L1Event::from(StakeTableV4Events::ConsensusKeysUpdatedV4(key_update_v4(
             &TestValidator::random(),
             &SlhDsaPrivKey::generate().unwrap(),
         )));
@@ -3146,8 +3141,8 @@ mod test {
         let block = test_events(
             &NoMetadata,
             [
-                StakeTableV4OnlyEvent::ValidatorRegistered(event),
-                StakeTableV4OnlyEvent::ConsensusKeysUpdated(update),
+                StakeTableV4Events::ValidatorRegisteredV4(event),
+                StakeTableV4Events::ConsensusKeysUpdatedV4(update),
             ],
         )
         .await;
@@ -3173,8 +3168,8 @@ mod test {
         let block = test_events(
             &NoMetadata,
             [
-                StakeTableV4OnlyEvent::ValidatorRegistered(event),
-                StakeTableV4OnlyEvent::ConsensusKeysUpdated(update),
+                StakeTableV4Events::ValidatorRegisteredV4(event),
+                StakeTableV4Events::ConsensusKeysUpdatedV4(update),
             ],
         )
         .await;
@@ -3196,8 +3191,8 @@ mod test {
         let block = test_events(
             &NoMetadata,
             [
-                L1Event::from(StakeTableV3Events::ValidatorRegisteredV2(node.clone())),
-                L1Event::from(StakeTableV4OnlyEvent::ConsensusKeysUpdated(update)),
+                L1Event::from(StakeTableV4Events::ValidatorRegisteredV2(node.clone())),
+                L1Event::from(StakeTableV4Events::ConsensusKeysUpdatedV4(update)),
             ],
         )
         .await;
@@ -3221,15 +3216,15 @@ mod test {
         let fetcher = ConstMetadata::with_key(PubKey::from(SlhDsaPubKey::from(slh_dsa_key_bytes(
             &slh_dsa_key,
         ))));
-        let registered = L1Event::from(StakeTableV4OnlyEvent::ValidatorRegistered(event));
-        let delegated = L1Event::from(StakeTableV3Events::Delegated(Delegated {
+        let registered = L1Event::from(StakeTableV4Events::ValidatorRegisteredV4(event));
+        let delegated = L1Event::from(StakeTableV4Events::Delegated(Delegated {
             delegator: Address::random(),
             validator: account,
             amount: U256::from(1000),
         }));
         let new_keys = validator.randomize_keys();
         let new_key = SlhDsaPrivKey::generate().unwrap();
-        let update = L1Event::from(StakeTableV4OnlyEvent::ConsensusKeysUpdated(key_update_v4(
+        let update = L1Event::from(StakeTableV4Events::ConsensusKeysUpdatedV4(key_update_v4(
             &new_keys, &new_key,
         )));
 
@@ -3258,12 +3253,12 @@ mod test {
         let (validator, _, registration) = validator_registered_v4_event();
         assert_eq!(registration.slhDsaSig.len(), 17_088);
         let events = [
-            StakeTableV4OnlyEvent::ValidatorRegistered(registration),
-            StakeTableV4OnlyEvent::SlhDsaKeyUpdated(slh_dsa_key_update(
+            StakeTableV4Events::ValidatorRegisteredV4(registration),
+            StakeTableV4Events::SlhDsaKeyUpdated(slh_dsa_key_update(
                 validator.account,
                 &SlhDsaPrivKey::generate().unwrap(),
             )),
-            StakeTableV4OnlyEvent::ConsensusKeysUpdated(key_update_v4(
+            StakeTableV4Events::ConsensusKeysUpdatedV4(key_update_v4(
                 &validator.randomize_keys(),
                 &SlhDsaPrivKey::generate().unwrap(),
             )),

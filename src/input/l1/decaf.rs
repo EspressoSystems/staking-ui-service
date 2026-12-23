@@ -106,16 +106,12 @@ mod test {
                     panic!("unexpected reward event in V1 data: {event:?}");
                 };
                 match event.as_ref() {
-                    StakeTableV3Events::Delegated(_) => delegated += 1,
-                    StakeTableV3Events::ValidatorRegistered(_) => registered += 1,
-                    StakeTableV3Events::Undelegated(_) => undelegated += 1,
-                    StakeTableV3Events::WithdrawalClaimed(_) => withdrawal_claimed += 1,
-                    StakeTableV3Events::ValidatorExit(_) => validator_exit += 1,
-                    // `StakeTableV3Events` implements `Serialize` but not `Debug`.
-                    other => panic!(
-                        "unexpected event type in V1 data: {}",
-                        serde_json::to_string(other).unwrap()
-                    ),
+                    StakeTableV4Events::Delegated(_) => delegated += 1,
+                    StakeTableV4Events::ValidatorRegistered(_) => registered += 1,
+                    StakeTableV4Events::Undelegated(_) => undelegated += 1,
+                    StakeTableV4Events::WithdrawalClaimed(_) => withdrawal_claimed += 1,
+                    StakeTableV4Events::ValidatorExit(_) => validator_exit += 1,
+                    other => panic!("unexpected event type in V1 data: {other:?}"),
                 }
             }
         }
