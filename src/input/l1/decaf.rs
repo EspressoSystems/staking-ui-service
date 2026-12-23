@@ -9,7 +9,7 @@ use std::{
 };
 
 use alloy::primitives::{Address, BlockHash, address};
-use hotshot_contract_adapter::sol_types::StakeTableV3::StakeTableV3Events;
+use hotshot_contract_adapter::sol_types::StakeTableV4::StakeTableV4Events;
 use serde::{Deserialize, Serialize};
 
 use super::L1Event;
@@ -28,7 +28,7 @@ pub const GENESIS_BLOCK: u64 = 8_077_808;
 /// Last block of the V1 deployment, containing the V1 -> V2 upgrade transaction. Blocks up to and
 /// including this one are served from [`events`] and never fetched over RPC: the V1 encoding,
 /// notably the `Upgrade(address)` log in this block, is not decodable by
-/// `StakeTableV3Events::decode_raw_log`.
+/// `StakeTableV4Events::decode_raw_log`.
 pub const CUTOFF_BLOCK: u64 = 9_803_910;
 
 /// One block's V1 events, as serialized in `decaf_v1_events.json` by `extract-decaf-events`.
@@ -38,7 +38,7 @@ pub struct Block {
     pub hash: BlockHash,
     pub parent: BlockHash,
     pub timestamp: Timestamp,
-    pub events: Vec<StakeTableV3Events>,
+    pub events: Vec<StakeTableV4Events>,
 }
 
 static EVENTS: LazyLock<BTreeMap<L1BlockId, (Timestamp, Vec<L1Event>)>> = LazyLock::new(|| {

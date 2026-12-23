@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::{
     Error, Result,
     error::{ResultExt, ensure},
-    input::l1::{L1BlockSnapshot, L1Event, StakeTableV4OnlyEvent, decaf},
+    input::l1::{L1BlockSnapshot, L1Event, decaf},
     types::common::{Address, ESPTokenAmount, L1BlockId, Timestamp},
 };
 use alloy::{
@@ -13,13 +13,10 @@ use alloy::{
     primitives::{LogData, address, utils::format_ether},
     providers::Provider,
     rpc::types::{Filter, Log},
-    sol_types::{SolEvent, SolEventInterface},
+    sol_types::SolEventInterface,
 };
 use hotshot_contract_adapter::sol_types::{
-    EspToken,
-    RewardClaim::RewardClaimEvents,
-    StakeTableV3::{self, StakeTableV3Events},
-    StakeTableV4::{ConsensusKeysUpdatedV4, SlhDsaKeyUpdated, ValidatorRegisteredV4},
+    EspToken, RewardClaim::RewardClaimEvents, StakeTableV3, StakeTableV4::StakeTableV4Events,
 };
 use tracing::instrument;
 
@@ -296,7 +293,9 @@ pub(super) async fn get_events(
             let event = decode_stake_table_log(log.data()).unwrap_or_else(|e| {
                 // This is a panic, not an error: skipping an event of the stake table would leave
                 // the node set wrong for good. A new contract version needs a release of this
-                // service that decodes its events.
+                // service that decodes its events. The node fetches only the event signatures it
+                // knows and drops a V1-V3 log of those that does not decode; a release that meets
+                // such a log must drop it too, so the node set keeps matching the node's.
                 panic!(
                     "failed to decode event from stake table {stake_table_address}, tx {:?}, \
                      topic0 {:?}: {e:#}",
@@ -333,21 +332,8 @@ pub(super) async fn get_events(
 }
 
 /// Decode a log of the stake table contract, of any contract version V1 to V4.
-///
-/// The three events only StakeTable V4 emits decode as [`StakeTableV4OnlyEvent`]. Every other
-/// event decodes as [`StakeTableV3Events`], whose V2 and V3 event types carry the signature checks.
 pub(super) fn decode_stake_table_log(log: &LogData) -> alloy::sol_types::Result<L1Event> {
-    let topic0 = log.topics().first();
-    let event = if topic0 == Some(&ValidatorRegisteredV4::SIGNATURE_HASH) {
-        StakeTableV4OnlyEvent::ValidatorRegistered(ValidatorRegisteredV4::decode_log_data(log)?)
-    } else if topic0 == Some(&SlhDsaKeyUpdated::SIGNATURE_HASH) {
-        StakeTableV4OnlyEvent::SlhDsaKeyUpdated(SlhDsaKeyUpdated::decode_log_data(log)?)
-    } else if topic0 == Some(&ConsensusKeysUpdatedV4::SIGNATURE_HASH) {
-        StakeTableV4OnlyEvent::ConsensusKeysUpdated(ConsensusKeysUpdatedV4::decode_log_data(log)?)
-    } else {
-        return Ok(StakeTableV3Events::decode_raw_log(log.topics(), &log.data)?.into());
-    };
-    Ok(event.into())
+    Ok(StakeTableV4Events::decode_raw_log(log.topics(), &log.data)?.into())
 }
 
 #[cfg(test)]

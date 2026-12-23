@@ -17,8 +17,8 @@ use alloy::{
 };
 use anyhow::{Context, bail, ensure};
 use clap::Parser;
-use hotshot_contract_adapter::sol_types::StakeTableV3::{
-    self, StakeTableV3Events, Withdrawal, WithdrawalClaimed,
+use hotshot_contract_adapter::sol_types::StakeTableV4::{
+    self, StakeTableV4Events, Withdrawal, WithdrawalClaimed,
 };
 use staking_ui_service::input::l1::decaf::{self, Block};
 use tide_disco::Url;
@@ -55,7 +55,7 @@ async fn main() -> anyhow::Result<()> {
     // The only log `decode_raw_log` may fail on (see `decaf::CUTOFF_BLOCK`).
     let upgrade_topic0 = keccak256(b"Upgrade(address)");
 
-    let mut events_by_block: BTreeMap<u64, Vec<StakeTableV3Events>> = BTreeMap::new();
+    let mut events_by_block: BTreeMap<u64, Vec<StakeTableV4Events>> = BTreeMap::new();
     for (from, to) in block_chunks(decaf::GENESIS_BLOCK, decaf::CUTOFF_BLOCK, opt.chunk_size) {
         tracing::info!(from, to, "fetching stake table logs");
         let filter = Filter::new()
@@ -68,7 +68,7 @@ async fn main() -> anyhow::Result<()> {
             .context("fetching stake table logs")?;
 
         for log in logs {
-            let Ok(event) = StakeTableV3Events::decode_raw_log(log.topics(), &log.data().data)
+            let Ok(event) = StakeTableV4Events::decode_raw_log(log.topics(), &log.data().data)
             else {
                 ensure!(
                     log.topic0() == Some(&upgrade_topic0),
@@ -91,7 +91,7 @@ async fn main() -> anyhow::Result<()> {
             }
 
             let event = match event {
-                StakeTableV3Events::Withdrawal(withdrawal) => {
+                StakeTableV4Events::Withdrawal(withdrawal) => {
                     withdrawal_claimed(&provider, &log, withdrawal).await?
                 }
                 other => other,
@@ -136,31 +136,27 @@ async fn main() -> anyhow::Result<()> {
 /// Whether to keep an event in the JSON, mirroring `handle_event` in `src/input/l1.rs`: tracked
 /// events are kept, ignored events are dropped, and anything else mutates service state, so
 /// dropping it would diverge the replay: fail instead.
-fn keep(event: &StakeTableV3Events) -> anyhow::Result<bool> {
+fn keep(event: &StakeTableV4Events) -> anyhow::Result<bool> {
     match event {
-        StakeTableV3Events::Delegated(_)
-        | StakeTableV3Events::ValidatorRegistered(_)
-        | StakeTableV3Events::Undelegated(_)
-        | StakeTableV3Events::ValidatorExit(_)
-        | StakeTableV3Events::Withdrawal(_) => Ok(true),
-        StakeTableV3Events::X25519KeyUpdated(_)
-        | StakeTableV3Events::P2pAddrUpdated(_)
-        | StakeTableV3Events::MaxCommissionIncreaseUpdated(_)
-        | StakeTableV3Events::MinDelegateAmountUpdated(_)
-        | StakeTableV3Events::MinCommissionUpdateIntervalUpdated(_)
-        | StakeTableV3Events::OwnershipTransferred(_)
-        | StakeTableV3Events::Paused(_)
-        | StakeTableV3Events::Unpaused(_)
-        | StakeTableV3Events::Initialized(_)
-        | StakeTableV3Events::RoleAdminChanged(_)
-        | StakeTableV3Events::RoleGranted(_)
-        | StakeTableV3Events::RoleRevoked(_)
-        | StakeTableV3Events::Upgraded(_) => Ok(false),
-        // `StakeTableV3Events` implements `Serialize` but not `Debug`.
-        other => bail!(
-            "unsupported state-mutating event in V1 range: {}",
-            serde_json::to_string(other).context("serializing unsupported event")?
-        ),
+        StakeTableV4Events::Delegated(_)
+        | StakeTableV4Events::ValidatorRegistered(_)
+        | StakeTableV4Events::Undelegated(_)
+        | StakeTableV4Events::ValidatorExit(_)
+        | StakeTableV4Events::Withdrawal(_) => Ok(true),
+        StakeTableV4Events::X25519KeyUpdated(_)
+        | StakeTableV4Events::P2pAddrUpdated(_)
+        | StakeTableV4Events::MaxCommissionIncreaseUpdated(_)
+        | StakeTableV4Events::MinDelegateAmountUpdated(_)
+        | StakeTableV4Events::MinCommissionUpdateIntervalUpdated(_)
+        | StakeTableV4Events::OwnershipTransferred(_)
+        | StakeTableV4Events::Paused(_)
+        | StakeTableV4Events::Unpaused(_)
+        | StakeTableV4Events::Initialized(_)
+        | StakeTableV4Events::RoleAdminChanged(_)
+        | StakeTableV4Events::RoleGranted(_)
+        | StakeTableV4Events::RoleRevoked(_)
+        | StakeTableV4Events::Upgraded(_) => Ok(false),
+        other => bail!("unsupported state-mutating event in V1 range: {other:?}"),
     }
 }
 
@@ -170,7 +166,7 @@ async fn withdrawal_claimed(
     provider: &impl Provider,
     log: &Log,
     withdrawal: Withdrawal,
-) -> anyhow::Result<StakeTableV3Events> {
+) -> anyhow::Result<StakeTableV4Events> {
     let tx_hash = log
         .transaction_hash
         .context("Withdrawal log is missing a transaction hash")?;
@@ -182,15 +178,15 @@ async fn withdrawal_claimed(
 
     let input = tx.input();
     ensure!(
-        input.get(..4) == Some(StakeTableV3::claimWithdrawalCall::SELECTOR.as_slice()),
+        input.get(..4) == Some(StakeTableV4::claimWithdrawalCall::SELECTOR.as_slice()),
         "withdrawal claim transaction {tx_hash} does not call claimWithdrawal(address), \
          got selector {:?}",
         input.get(..4),
     );
-    let call = StakeTableV3::claimWithdrawalCall::abi_decode(input)
+    let call = StakeTableV4::claimWithdrawalCall::abi_decode(input)
         .with_context(|| format!("decoding claimWithdrawal calldata for tx {tx_hash}"))?;
 
-    Ok(StakeTableV3Events::WithdrawalClaimed(WithdrawalClaimed {
+    Ok(StakeTableV4Events::WithdrawalClaimed(WithdrawalClaimed {
         delegator: withdrawal.account,
         validator: call.validator,
         undelegationId: 0,
