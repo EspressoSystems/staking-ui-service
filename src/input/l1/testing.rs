@@ -92,6 +92,7 @@ impl L1Persistence for MemoryStorage {
                     snapshot.wallets.apply(address, &diff);
                 }
             }
+            snapshot.unlisted = update.unlisted;
             snapshot.block = update.block;
         }
         Ok(())
