@@ -3,7 +3,10 @@ use crate::{
     Error, Result,
     input::{
         espresso::{ActiveNode, ActiveNodeSet, EspressoPersistence, RewardDistribution},
-        l1::{L1BlockSnapshot, L1Persistence, NodeSet, Snapshot, Update, Wallet, Wallets},
+        l1::{
+            L1BlockSnapshot, L1Persistence, NodeSet, PendingKeys, Snapshot, UnlistedValidator,
+            UnlistedValidators, Update, Wallet, Wallets,
+        },
     },
     types::{
         common::{
@@ -95,7 +98,8 @@ impl Persistence {
     /// Returns `None` if no snapshot exists (i.e., database is empty).
     /// Otherwise returns the complete state including:
     /// - L1 block info (hash, number, timestamp, exit escrow period)
-    /// - Full node set (all registered validators)
+    /// - Full node set (all listed validators)
+    /// - Unlisted validators (registered, but not in the node set yet)
     /// - All wallet states (delegations, pending withdrawals, claimed rewards)
     #[instrument(skip(self))]
     async fn load_finalized_snapshot(&self) -> Result<Option<Snapshot>> {
@@ -150,6 +154,46 @@ impl Persistence {
                     .context("failed to parse metadata")?,
             };
             node_set.push(node);
+        }
+
+        // Load the validators the node set does not list yet
+        let unlisted_rows =
+            sqlx::query_as::<_, (String, i64, String, String, Option<String>, Option<String>)>(
+                "SELECT address, commission, stake, metadata_uri, bls_key, state_key
+             FROM unlisted_validator",
+            )
+            .fetch_all(tx.as_mut())
+            .await?;
+
+        let mut unlisted = UnlistedValidators::default();
+        for (address, commission, stake, metadata_uri, bls_key, state_key) in unlisted_rows {
+            let address: Address = address
+                .parse()
+                .context("failed to parse unlisted validator address")?;
+            let keys = match state_key {
+                Some(state_key) => PendingKeys::NoStakingKey {
+                    state_key: state_key
+                        .parse()
+                        .context("failed to parse unlisted validator state key")?,
+                },
+                None => PendingKeys::Unauthenticated {
+                    bls_key: bls_key
+                        .map(|key| key.parse())
+                        .transpose()
+                        .context("failed to parse unlisted validator BLS key")?,
+                },
+            };
+            let validator = UnlistedValidator {
+                address,
+                commission: commission
+                    .try_into()
+                    .context("failed to parse unlisted validator commission")?,
+                stake: U256::from_str(&stake)
+                    .context("failed to parse unlisted validator stake")?,
+                metadata_uri,
+                keys,
+            };
+            unlisted.insert(address, validator);
         }
 
         // Load all wallets, delegations and pending withdrawals
@@ -254,6 +298,7 @@ impl Persistence {
             block,
             node_set,
             wallets,
+            unlisted,
         };
 
         tracing::info!(block = ?snapshot.block, "loaded finalized snapshot");
@@ -307,6 +352,39 @@ impl Persistence {
                     .map_err(Into::into);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Replace the stored unlisted validators with `unlisted`.
+    async fn save_unlisted(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+        unlisted: &UnlistedValidators,
+    ) -> Result<()> {
+        sqlx::query("DELETE FROM unlisted_validator")
+            .execute(&mut **tx)
+            .await?;
+        for validator in unlisted.values() {
+            let (bls_key, state_key) = match &validator.keys {
+                PendingKeys::Unauthenticated { bls_key } => {
+                    (bls_key.as_ref().map(ToString::to_string), None)
+                }
+                PendingKeys::NoStakingKey { state_key } => (None, Some(state_key.to_string())),
+            };
+            sqlx::query(
+                "INSERT INTO unlisted_validator
+                     (address, commission, stake, metadata_uri, bls_key, state_key)
+                 VALUES ($1, $2, $3, $4, $5, $6)",
+            )
+            .bind(validator.address.to_string())
+            .bind(i64::from(validator.commission))
+            .bind(validator.stake.to_string())
+            .bind(validator.metadata_uri.clone())
+            .bind(bls_key)
+            .bind(state_key)
+            .execute(&mut **tx)
+            .await?;
         }
         Ok(())
     }
@@ -609,7 +687,7 @@ impl L1Persistence for Persistence {
     async fn apply_updates(&mut self, updates: Vec<Update>) -> Result<()> {
         let mut tx = self.pool.begin().await?;
 
-        let mut latest_l1_block = None;
+        let mut latest = None;
         for update in &updates {
             // In rare cases, this update or a later one may have already been processed. This can
             // only happen outside the control of this program, since we do have an exclusive lock
@@ -684,11 +762,12 @@ impl L1Persistence for Persistence {
                 }
             }
             tracing::debug!("events applied successfully");
-            latest_l1_block = Some(update.block);
+            latest = Some(update);
         }
 
-        // Update L1 block info to that of the latest new update.
-        if let Some(block) = latest_l1_block {
+        // Update L1 block info and the unlisted validators to those of the latest new update.
+        if let Some(update) = latest {
+            let block = update.block;
             sqlx::query(
                 "UPDATE l1_block SET
              hash = $1,
@@ -704,6 +783,7 @@ impl L1Persistence for Persistence {
             .bind(block.exit_escrow_period as i64)
             .execute(&mut *tx)
             .await?;
+            self.save_unlisted(&mut tx, &update.unlisted).await?;
         }
 
         tx.commit().await?;
