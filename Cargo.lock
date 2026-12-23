@@ -28,12 +28,12 @@ dependencies = [
 
 [[package]]
 name = "aead"
-version = "0.5.2"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
+checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
 dependencies = [
- "crypto-common 0.1.7",
- "generic-array 0.14.7",
+ "crypto-common 0.2.2",
+ "inout",
 ]
 
 [[package]]
@@ -49,13 +49,13 @@ dependencies = [
 
 [[package]]
 name = "aes"
-version = "0.8.4"
+version = "0.9.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b169f7a6d4742236a0a00c541b845991d0ac43e546831af1249753ab4c3aa3a0"
+checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
 dependencies = [
- "cfg-if",
- "cipher 0.4.4",
- "cpufeatures 0.2.17",
+ "cipher 0.5.2",
+ "cpubits",
+ "cpufeatures 0.3.1",
 ]
 
 [[package]]
@@ -74,16 +74,16 @@ dependencies = [
 
 [[package]]
 name = "aes-gcm"
-version = "0.10.3"
+version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1"
+checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
 dependencies = [
- "aead 0.5.2",
- "aes 0.8.4",
- "cipher 0.4.4",
- "ctr 0.9.2",
- "ghash 0.5.1",
- "subtle",
+ "aead 0.6.1",
+ "aes 0.9.4",
+ "cipher 0.5.2",
+ "ctr 0.10.1",
+ "ctutils",
+ "ghash 0.6.0",
 ]
 
 [[package]]
@@ -208,7 +208,7 @@ dependencies = [
 [[package]]
 name = "alloy-compat"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "ethers-core",
@@ -741,7 +741,7 @@ dependencies = [
  "async-trait",
  "auto_impl",
  "either",
- "elliptic-curve",
+ "elliptic-curve 0.13.8",
  "k256",
  "thiserror 2.0.20",
 ]
@@ -1077,7 +1077,7 @@ dependencies = [
  "ark-serialize 0.5.0",
  "ark-snark",
  "ark-std 0.5.0",
- "blake2",
+ "blake2 0.10.6",
  "derivative",
  "digest 0.10.7",
  "fnv",
@@ -1352,7 +1352,7 @@ dependencies = [
  "ark-relations",
  "ark-serialize 0.5.0",
  "ark-std 0.5.0",
- "blake2",
+ "blake2 0.10.6",
  "derivative",
  "digest 0.10.7",
  "fnv",
@@ -2046,6 +2046,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
 
 [[package]]
+name = "base16ct"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd307490d624467aa6f74b0eabb77633d1f758a7b25f12bceb0b22e08d9726f6"
+
+[[package]]
 name = "base64"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2216,6 +2222,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
 dependencies = [
  "digest 0.10.7",
+]
+
+[[package]]
+name = "blake2"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5b5d4d889834ee8ecfc0f8426ad30faf7cdcb10f741a8e6d7224d95325479f6f"
+dependencies = [
+ "digest 0.11.3",
 ]
 
 [[package]]
@@ -2447,37 +2462,26 @@ checksum = "f079e83a288787bcd14a6aea84cee5c87a67c5a3e660c30f557a3d24761b3527"
 
 [[package]]
 name = "chacha20"
-version = "0.9.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3613f74bd2eac03dad61bd53dbe620703d4371614fe0bc3b9f04dd36fe4e818"
-dependencies = [
- "cfg-if",
- "cipher 0.4.4",
- "cpufeatures 0.2.17",
-]
-
-[[package]]
-name = "chacha20"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c35e4b699c7e15ccbe7ee35c005e4fc0a278d22238a2857e6ce2dadeda1b06"
 dependencies = [
  "cfg-if",
+ "cipher 0.5.2",
  "cpufeatures 0.3.1",
  "rand_core 0.10.1",
 ]
 
 [[package]]
 name = "chacha20poly1305"
-version = "0.10.1"
+version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "10cd79432192d1c0f4e1a0fef9527696cc039165d729fb41b3f4f4f354c2dc35"
+checksum = "9b89e1c441e926b9c82a8d023f6e1b7ae0adcfaa7d621814e4d60789bac751cb"
 dependencies = [
- "aead 0.5.2",
- "chacha20 0.9.1",
- "cipher 0.4.4",
+ "aead 0.6.1",
+ "chacha20",
+ "cipher 0.5.2",
  "poly1305",
- "zeroize",
 ]
 
 [[package]]
@@ -2505,13 +2509,13 @@ dependencies = [
 
 [[package]]
 name = "cipher"
-version = "0.4.4"
+version = "0.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "773f3b9af64447d2ce9850330c473515014aa235e6a783b02db81ff39e4a3dad"
+checksum = "e8cf2a2c93cd704877c0858356ed03480ff301ee950b43f1cbe4573b088bfa6c"
 dependencies = [
- "crypto-common 0.1.7",
+ "block-buffer 0.12.1",
+ "crypto-common 0.2.2",
  "inout",
- "zeroize",
 ]
 
 [[package]]
@@ -2585,7 +2589,7 @@ checksum = "021080b0a3dbefcf1c1f0b3ad6a923b81f16801d874ec338c168ac0b0762baf5"
 [[package]]
 name = "client"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -2601,7 +2605,7 @@ dependencies = [
 [[package]]
 name = "cliquenet"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "bon",
  "bytes",
@@ -2619,7 +2623,7 @@ dependencies = [
 [[package]]
 name = "cliquenet-types"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "bs58",
  "ed25519-compact",
@@ -2928,6 +2932,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f8f80099a98041a3d1622845c271458a2d73e688351bf3cb999266764b81d48"
 
 [[package]]
+name = "cpubits"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "15b85f9c39137c3a891689859392b1bd49812121d0d61c9caf00d46ed5ce06ae"
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3049,6 +3059,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "crypto-bigint"
+version = "0.7.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c20ddcb723ddbfd26159cd407e040dcfd3b07b1021a0d9548a8a63d3bdd47ddd"
+dependencies = [
+ "cpubits",
+ "ctutils",
+ "getrandom 0.4.3",
+ "hybrid-array",
+ "num-traits",
+ "rand_core 0.10.1",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
 name = "crypto-common"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3065,7 +3091,9 @@ version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
 dependencies = [
+ "getrandom 0.4.3",
  "hybrid-array",
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -3116,30 +3144,31 @@ dependencies = [
 
 [[package]]
 name = "ctr"
-version = "0.9.2"
+version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
+checksum = "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
 dependencies = [
- "cipher 0.4.4",
+ "cipher 0.5.2",
 ]
 
 [[package]]
 name = "ctutils"
-version = "0.4.2"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d5515a3834141de9eafb9717ad39eea8247b5674e6066c404e8c4b365d2a29e"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 dependencies = [
  "cmov",
+ "subtle",
 ]
 
 [[package]]
 name = "curve25519-dalek"
-version = "4.1.3"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "97fb8b7c4503de7d6ae7b42ab72a5a59857b4c937ec27a3d4539dba95b5ab2be"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
- "cpufeatures 0.2.17",
+ "cpufeatures 0.3.1",
  "curve25519-dalek-derive",
  "fiat-crypto",
  "rustc_version 0.4.1",
@@ -3342,6 +3371,16 @@ checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
 dependencies = [
  "const-oid 0.9.6",
  "pem-rfc7468",
+ "zeroize",
+]
+
+[[package]]
+name = "der"
+version = "0.8.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a996a108feb8b427a6e12fcf6af4aa83409b79d72c15337d7741368131ee004"
+dependencies = [
+ "const-oid 0.10.2",
  "zeroize",
 ]
 
@@ -3654,13 +3693,26 @@ version = "0.16.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee27f32b5c5292967d2d4a9d7f1e0b0aed2c15daded5a60300e4abb9d8020bca"
 dependencies = [
- "der",
+ "der 0.7.10",
  "digest 0.10.7",
- "elliptic-curve",
+ "elliptic-curve 0.13.8",
  "rfc6979",
- "serdect",
- "signature",
- "spki",
+ "serdect 0.2.0",
+ "signature 2.2.0",
+ "spki 0.7.3",
+]
+
+[[package]]
+name = "ecdsa"
+version = "0.17.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
+dependencies = [
+ "der 0.8.3",
+ "elliptic-curve 0.14.3",
+ "signature 3.0.0",
+ "spki 0.8.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -3706,16 +3758,37 @@ version = "0.13.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b5e6043086bf7973472e0c7dff2142ea0b680d30e18d9cc40f267efbf222bd47"
 dependencies = [
- "base16ct",
- "crypto-bigint",
+ "base16ct 0.2.0",
+ "crypto-bigint 0.5.5",
  "digest 0.10.7",
- "ff",
+ "ff 0.13.1",
  "generic-array 0.14.7",
- "group",
- "pkcs8",
+ "group 0.13.0",
+ "pkcs8 0.10.2",
  "rand_core 0.6.4",
- "sec1",
- "serdect",
+ "sec1 0.7.3",
+ "serdect 0.2.0",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "elliptic-curve"
+version = "0.14.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c"
+dependencies = [
+ "base16ct 1.0.0",
+ "crypto-bigint 0.7.12",
+ "crypto-common 0.2.2",
+ "digest 0.11.3",
+ "ff 0.14.0",
+ "group 0.14.0",
+ "hkdf 0.13.0",
+ "hybrid-array",
+ "pkcs8 0.11.0",
+ "rand_core 0.10.1",
+ "sec1 0.8.1",
  "subtle",
  "zeroize",
 ]
@@ -3813,13 +3886,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
 name = "espresso-api"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "aide",
  "alloy",
@@ -3868,7 +3941,7 @@ dependencies = [
 [[package]]
 name = "espresso-contract-deployer"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -3894,7 +3967,7 @@ dependencies = [
 [[package]]
 name = "espresso-keyset"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -3905,6 +3978,7 @@ dependencies = [
  "hotshot-types",
  "tagged-base64",
  "tracing",
+ "versions",
 ]
 
 [[package]]
@@ -3920,7 +3994,7 @@ dependencies = [
 [[package]]
 name = "espresso-node"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -3956,6 +4030,7 @@ dependencies = [
  "espresso-utils",
  "futures",
  "hotshot-contract-adapter",
+ "hotshot-metrics",
  "hotshot-new-protocol",
  "hotshot-orchestrator",
  "hotshot-query-service",
@@ -3968,8 +4043,8 @@ dependencies = [
  "jf-advz",
  "jf-crhf",
  "jf-merkle-tree-compat",
- "jf-rescue 0.3.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-rescue-v0.3.0)",
- "jf-signature 0.4.2",
+ "jf-rescue",
+ "jf-signature",
  "light-client",
  "moka",
  "parking_lot",
@@ -4010,7 +4085,7 @@ dependencies = [
 [[package]]
 name = "espresso-safe-tx-builder"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -4027,7 +4102,7 @@ source = "git+https://github.com/espressosystems/espresso-systems-common?tag=0.4
 [[package]]
 name = "espresso-telemetry"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "anyhow",
  "ark-serialize 0.5.0",
@@ -4035,7 +4110,7 @@ dependencies = [
  "clap",
  "derivative",
  "espresso-utils",
- "jf-signature 0.4.2",
+ "jf-signature",
  "opentelemetry",
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
@@ -4059,7 +4134,7 @@ dependencies = [
 [[package]]
 name = "espresso-types"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "alloy-compat",
@@ -4087,6 +4162,7 @@ dependencies = [
  "futures",
  "hotshot-contract-adapter",
  "hotshot-example-types",
+ "hotshot-metrics",
  "hotshot-new-protocol",
  "hotshot-query-service-types",
  "hotshot-types",
@@ -4125,7 +4201,7 @@ dependencies = [
 [[package]]
 name = "espresso-utils"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -4212,7 +4288,7 @@ dependencies = [
  "bytes",
  "chrono",
  "const-hex",
- "elliptic-curve",
+ "elliptic-curve 0.13.8",
  "ethabi",
  "generic-array 0.14.7",
  "k256",
@@ -4309,16 +4385,38 @@ dependencies = [
 ]
 
 [[package]]
-name = "fiat-crypto"
-version = "0.2.9"
+name = "ff"
+version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
+checksum = "a1f686ab92a9fb0eaf188f6c6c87b89490baa6fdb0db4544ba4dc47f7942489f"
+dependencies = [
+ "rand_core 0.10.1",
+ "subtle",
+]
+
+[[package]]
+name = "fiat-crypto"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "find-msvc-tools"
 version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ef25905e51abafe4dcea6c15fec58c57b601cdbd0ee53d22ea1d3016c587d39b"
+
+[[package]]
+name = "fips205"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4a5a5dcc490a93ad15deabf0534af8b2b6e9d20e01e8066f6fcba4da7e316100"
+dependencies = [
+ "rand_core 0.6.4",
+ "sha2 0.10.9",
+ "sha3 0.10.9",
+ "zeroize",
+]
 
 [[package]]
 name = "fixed-cache"
@@ -4651,12 +4749,11 @@ dependencies = [
 
 [[package]]
 name = "ghash"
-version = "0.5.1"
+version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
+checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
- "opaque-debug",
- "polyval 0.6.2",
+ "polyval 0.7.3",
 ]
 
 [[package]]
@@ -4689,8 +4786,19 @@ version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0f9ef7462f7c099f518d754361858f86d8a07af53ba9af0fe635bbccb151a63"
 dependencies = [
- "ff",
+ "ff 0.13.1",
  "rand_core 0.6.4",
+ "subtle",
+]
+
+[[package]]
+name = "group"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7fd1a1c7a5206c5b7a3f5a0d7ccd3ff85d0c8f5133d62a02680255b0004af5f4"
+dependencies = [
+ "ff 0.14.0",
+ "rand_core 0.10.1",
  "subtle",
 ]
 
@@ -4941,6 +5049,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "hkdf"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
+dependencies = [
+ "hmac 0.13.0",
+]
+
+[[package]]
 name = "hmac"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4980,7 +5097,7 @@ dependencies = [
 [[package]]
 name = "hotshot-contract-adapter"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -4995,9 +5112,8 @@ dependencies = [
  "hotshot-types",
  "hotshot-utils",
  "jf-pcs",
- "jf-plonk 0.7.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-plonk-v0.7.0)",
- "jf-plonk 0.7.0 (git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat)",
- "jf-signature 0.4.2",
+ "jf-plonk",
+ "jf-signature",
  "jf-utils",
  "num-bigint",
  "num-traits",
@@ -5010,7 +5126,7 @@ dependencies = [
 [[package]]
 name = "hotshot-example-types"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5037,9 +5153,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hotshot-metrics"
+version = "0.1.0"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
+dependencies = [
+ "dyn-clone",
+ "itertools 0.14.0",
+ "prometheus 0.13.4",
+ "snafu 0.8.9",
+ "tracing",
+]
+
+[[package]]
 name = "hotshot-new-protocol"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5051,6 +5179,7 @@ dependencies = [
  "futures",
  "hotshot-contract-adapter",
  "hotshot-example-types",
+ "hotshot-metrics",
  "hotshot-types",
  "hotshot-utils",
  "parking_lot",
@@ -5070,7 +5199,7 @@ dependencies = [
 [[package]]
 name = "hotshot-orchestrator"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5093,7 +5222,7 @@ dependencies = [
 [[package]]
 name = "hotshot-query-service"
 version = "0.1.76"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5112,6 +5241,7 @@ dependencies = [
  "espresso-macros",
  "futures",
  "hotshot-example-types",
+ "hotshot-metrics",
  "hotshot-query-service-types",
  "hotshot-types",
  "http-client 0.1.0",
@@ -5122,7 +5252,6 @@ dependencies = [
  "lazy_static",
  "log",
  "pretty_assertions",
- "prometheus 0.13.4",
  "rand 0.8.8",
  "refinery",
  "refinery-core",
@@ -5144,7 +5273,7 @@ dependencies = [
 [[package]]
 name = "hotshot-query-service-types"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "anyhow",
  "ark-serialize 0.5.0",
@@ -5173,7 +5302,7 @@ dependencies = [
 [[package]]
 name = "hotshot-state-prover"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -5198,14 +5327,10 @@ dependencies = [
  "itertools 0.14.0",
  "jf-crhf",
  "jf-pcs",
- "jf-plonk 0.7.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-plonk-v0.7.0)",
- "jf-plonk 0.7.0 (git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat)",
- "jf-relation 0.5.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-relation-v0.5.0)",
- "jf-relation 0.5.0 (git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat)",
- "jf-rescue 0.3.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-rescue-v0.3.0)",
- "jf-rescue 0.3.0 (git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat)",
- "jf-signature 0.4.0",
- "jf-signature 0.4.2",
+ "jf-plonk",
+ "jf-relation",
+ "jf-rescue",
+ "jf-signature",
  "jf-utils",
  "reqwest 0.12.28",
  "serde",
@@ -5220,7 +5345,7 @@ dependencies = [
 [[package]]
 name = "hotshot-types"
 version = "0.1.11"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy-primitives",
  "alloy-rlp",
@@ -5242,19 +5367,23 @@ dependencies = [
  "derive_more 2.1.1",
  "digest 0.10.7",
  "displaydoc",
- "dyn-clone",
+ "fips205",
+ "foreign-types",
  "futures",
  "generic-array 1.4.5",
+ "hotshot-metrics",
  "hotshot-utils",
  "jf-advz",
  "jf-crhf",
  "jf-pcs",
- "jf-rescue 0.3.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-rescue-v0.3.0)",
- "jf-signature 0.4.2",
+ "jf-rescue",
+ "jf-signature",
  "jf-utils",
  "lazy_static",
  "memoize",
  "mnemonic",
+ "openssl",
+ "openssl-sys",
  "parking_lot",
  "rand 0.8.8",
  "rand_chacha 0.3.1",
@@ -5274,12 +5403,13 @@ dependencies = [
  "vec1",
  "versions",
  "vid",
+ "zeroize",
 ]
 
 [[package]]
 name = "hotshot-utils"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "tracing",
 ]
@@ -5331,7 +5461,7 @@ dependencies = [
 [[package]]
 name = "http-client"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "futures",
  "hex",
@@ -5382,7 +5512,7 @@ dependencies = [
 [[package]]
 name = "http-wire"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "axum",
  "futures",
@@ -5421,7 +5551,9 @@ version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "27f864f10dfb56725ce5ce5472bc52252c8f93a4ab86327122cebf62c5f59a17"
 dependencies = [
+ "subtle",
  "typenum",
+ "zeroize",
 ]
 
 [[package]]
@@ -5753,11 +5885,11 @@ checksum = "64e9829a50b42bb782c1df523f78d332fe371b10c661e78b7a3c34b0198e9fac"
 
 [[package]]
 name = "inout"
-version = "0.1.4"
+version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "879f10e63c20629ecabbb64a8010319738c66a5cd0c29b02d63d272b03751d01"
+checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
 dependencies = [
- "generic-array 0.14.7",
+ "hybrid-array",
 ]
 
 [[package]]
@@ -5867,8 +5999,8 @@ checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
 
 [[package]]
 name = "jf-advz"
-version = "0.2.4"
-source = "git+https://github.com/EspressoSystems/jellyfish-compat?tag=jf-advz-v0.2.4#4b935eeb59e404b38f823694eb488c1377468f36"
+version = "0.2.5"
+source = "git+https://github.com/EspressoSystems/jellyfish?tag=jf-advz-v0.2.5#60a739bf2d7b4b6f80765cd17f99bac78ed53349"
 dependencies = [
  "anyhow",
  "ark-ec",
@@ -5927,8 +6059,8 @@ dependencies = [
  "itertools 0.12.1",
  "jf-crhf",
  "jf-poseidon2",
- "jf-relation 0.5.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-relation-v0.5.0)",
- "jf-rescue 0.3.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-rescue-v0.3.0)",
+ "jf-relation",
+ "jf-rescue",
  "jf-utils",
  "num-bigint",
  "num-traits",
@@ -5940,8 +6072,8 @@ dependencies = [
 
 [[package]]
 name = "jf-merkle-tree-compat"
-version = "0.3.1"
-source = "git+https://github.com/EspressoSystems/jellyfish-compat?tag=jf-merkle-tree-compat-v0.3.1#4b935eeb59e404b38f823694eb488c1377468f36"
+version = "0.3.2"
+source = "git+https://github.com/EspressoSystems/jellyfish?tag=jf-merkle-tree-compat-v0.3.2#d73542d25ed691d3d78e8334c5f3aed5d85d8fbe"
 dependencies = [
  "ark-bls12-377",
  "ark-bls12-381",
@@ -5956,8 +6088,8 @@ dependencies = [
  "getrandom 0.2.17",
  "hashbrown 0.16.1",
  "itertools 0.14.0",
- "jf-relation 0.5.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-relation-v0.5.0)",
- "jf-rescue 0.3.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-rescue-v0.3.0)",
+ "jf-relation",
+ "jf-rescue",
  "jf-utils",
  "num-bigint",
  "num-traits",
@@ -6003,39 +6135,8 @@ dependencies = [
  "itertools 0.12.1",
  "jf-crhf",
  "jf-pcs",
- "jf-relation 0.5.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-relation-v0.5.0)",
- "jf-rescue 0.3.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-rescue-v0.3.0)",
- "jf-utils",
- "merlin",
- "num-bigint",
- "rand_chacha 0.3.1",
- "rayon",
- "serde",
- "sha3 0.10.9",
- "tagged-base64",
-]
-
-[[package]]
-name = "jf-plonk"
-version = "0.7.0"
-source = "git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat#11e54d4e97858610d5f423bac2603a331c0046f6"
-dependencies = [
- "ark-ec",
- "ark-ff 0.5.0",
- "ark-poly",
- "ark-serialize 0.5.0",
- "ark-std 0.5.0",
- "derivative",
- "displaydoc",
- "downcast-rs",
- "dyn-clone",
- "espresso-systems-common",
- "hashbrown 0.14.5",
- "itertools 0.12.1",
- "jf-crhf",
- "jf-pcs",
- "jf-relation 0.5.0 (git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat)",
- "jf-rescue 0.3.0 (git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat)",
+ "jf-relation",
+ "jf-rescue",
  "jf-utils",
  "merlin",
  "num-bigint",
@@ -6099,32 +6200,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "jf-relation"
-version = "0.5.0"
-source = "git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat#11e54d4e97858610d5f423bac2603a331c0046f6"
-dependencies = [
- "ark-bls12-377",
- "ark-bls12-381",
- "ark-bn254",
- "ark-bw6-761",
- "ark-ec",
- "ark-ff 0.5.0",
- "ark-poly",
- "ark-serialize 0.5.0",
- "ark-std 0.5.0",
- "derivative",
- "displaydoc",
- "downcast-rs",
- "dyn-clone",
- "hashbrown 0.14.5",
- "itertools 0.12.1",
- "jf-utils",
- "num-bigint",
- "rand_chacha 0.3.1",
- "rayon",
-]
-
-[[package]]
 name = "jf-rescue"
 version = "0.3.0"
 source = "git+https://github.com/EspressoSystems/jellyfish?tag=jf-rescue-v0.3.0#e6cc2704a91bca87152e39bd4bc01288f0c5f265"
@@ -6144,65 +6219,9 @@ dependencies = [
  "jf-commitment",
  "jf-crhf",
  "jf-prf",
- "jf-relation 0.5.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-relation-v0.5.0)",
+ "jf-relation",
  "jf-utils",
  "spongefish",
- "zeroize",
-]
-
-[[package]]
-name = "jf-rescue"
-version = "0.3.0"
-source = "git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat#11e54d4e97858610d5f423bac2603a331c0046f6"
-dependencies = [
- "ark-bls12-377",
- "ark-bls12-381",
- "ark-bn254",
- "ark-bw6-761",
- "ark-crypto-primitives",
- "ark-ed-on-bls12-377",
- "ark-ed-on-bls12-381",
- "ark-ed-on-bn254",
- "ark-ff 0.5.0",
- "ark-std 0.5.0",
- "displaydoc",
- "itertools 0.12.1",
- "jf-commitment",
- "jf-crhf",
- "jf-prf",
- "jf-relation 0.5.0 (git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat)",
- "jf-utils",
- "spongefish",
- "zeroize",
-]
-
-[[package]]
-name = "jf-signature"
-version = "0.4.0"
-source = "git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat#11e54d4e97858610d5f423bac2603a331c0046f6"
-dependencies = [
- "ark-bls12-381",
- "ark-bn254",
- "ark-ec",
- "ark-ff 0.5.0",
- "ark-serialize 0.5.0",
- "ark-std 0.5.0",
- "blst",
- "derivative",
- "digest 0.10.7",
- "displaydoc",
- "getrandom 0.2.17",
- "hashbrown 0.14.5",
- "itertools 0.12.1",
- "jf-crhf",
- "jf-relation 0.5.0 (git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat)",
- "jf-rescue 0.3.0 (git+https://github.com/EspressoSystems/jellyfish?branch=jf-relation-v0.5.0-compat)",
- "jf-utils",
- "num-bigint",
- "num-traits",
- "serde",
- "sha3 0.10.9",
- "tagged-base64",
  "zeroize",
 ]
 
@@ -6224,8 +6243,8 @@ dependencies = [
  "hashbrown 0.14.5",
  "itertools 0.12.1",
  "jf-crhf",
- "jf-relation 0.5.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-relation-v0.5.0)",
- "jf-rescue 0.3.0 (git+https://github.com/EspressoSystems/jellyfish?tag=jf-rescue-v0.3.0)",
+ "jf-relation",
+ "jf-rescue",
  "jf-utils",
  "num-bigint",
  "num-traits",
@@ -6398,12 +6417,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6e3919bbaa2945715f0bb6d3934a173d1e9a59ac23767fbaaef277265a7411b"
 dependencies = [
  "cfg-if",
- "ecdsa",
- "elliptic-curve",
+ "ecdsa 0.16.9",
+ "elliptic-curve 0.13.8",
  "once_cell",
- "serdect",
+ "serdect 0.2.0",
  "sha2 0.10.9",
- "signature",
+ "signature 2.2.0",
 ]
 
 [[package]]
@@ -6518,14 +6537,13 @@ dependencies = [
 [[package]]
 name = "light-client"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "alloy-rlp",
  "anyhow",
  "async-lock 3.4.2",
  "async-trait",
- "bitvec 1.1.0",
  "clap",
  "committable",
  "derivative",
@@ -6534,6 +6552,7 @@ dependencies = [
  "espresso-types",
  "futures",
  "hotshot-contract-adapter",
+ "hotshot-metrics",
  "hotshot-query-service",
  "hotshot-query-service-types",
  "hotshot-types",
@@ -7144,6 +7163,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7c87def4c32ab89d880effc9e097653c8da5d6ef28e6b539d313baaacfbafcbe"
 
 [[package]]
+name = "openssl-src"
+version = "300.6.1+3.6.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46eb8fb9fb3b61ce1c0f8a026c4c1a0714d3a9e138e7fbde78753ce2babc3846"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "openssl-sys"
 version = "0.9.117"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7151,6 +7179,7 @@ checksum = "b47e7e6bb2c38cd930d25a23b40fa52e068c10e85f3e03a7f5ba5aaca5713695"
 dependencies = [
  "cc",
  "libc",
+ "openssl-src",
  "pkg-config",
  "vcpkg",
 ]
@@ -7256,6 +7285,18 @@ checksum = "49203cdcae0030493bad186b28da2fa25645fa276a51b6fec8010d281e02ef79"
 dependencies = [
  "dlv-list",
  "hashbrown 0.14.5",
+]
+
+[[package]]
+name = "p256"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2c9239b2dbc807adbbe147e8cf72ea7450c3a0aabe62cb8e75ff4ec22e1f72a"
+dependencies = [
+ "ecdsa 0.17.1",
+ "elliptic-curve 0.14.3",
+ "primefield",
+ "primeorder",
 ]
 
 [[package]]
@@ -7544,9 +7585,9 @@ version = "0.7.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c8ffb9f10fa047879315e6625af03c164b16962a5368d724ed16323b68ace47f"
 dependencies = [
- "der",
- "pkcs8",
- "spki",
+ "der 0.7.10",
+ "pkcs8 0.10.2",
+ "spki 0.7.3",
 ]
 
 [[package]]
@@ -7555,8 +7596,18 @@ version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f950b2377845cebe5cf8b5165cb3cc1a5e0fa5cfa3e1f7f55707d8fd82e0a7b7"
 dependencies = [
- "der",
- "spki",
+ "der 0.7.10",
+ "spki 0.7.3",
+]
+
+[[package]]
+name = "pkcs8"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "451913da69c775a56034ea8d9003d27ee8948e12443eae7c038ba100a4f21cb7"
+dependencies = [
+ "der 0.8.3",
+ "spki 0.8.1",
 ]
 
 [[package]]
@@ -7603,13 +7654,12 @@ dependencies = [
 
 [[package]]
 name = "poly1305"
-version = "0.8.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8159bd90725d2df49889a078b54f4f79e87f1f8a8444194cdca81d38f5393abf"
+checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
- "cpufeatures 0.2.17",
- "opaque-debug",
- "universal-hash 0.5.1",
+ "cpufeatures 0.3.1",
+ "universal-hash 0.6.1",
 ]
 
 [[package]]
@@ -7625,14 +7675,13 @@ dependencies = [
 
 [[package]]
 name = "polyval"
-version = "0.6.2"
+version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25"
+checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
 dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "opaque-debug",
- "universal-hash 0.5.1",
+ "cpubits",
+ "cpufeatures 0.3.1",
+ "universal-hash 0.6.1",
 ]
 
 [[package]]
@@ -7743,6 +7792,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "primefield"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c555a6e4eb7d4e158fcb028c835c3b8642206ddc279b5c6b202ef9a8bdb592f4"
+dependencies = [
+ "crypto-bigint 0.7.12",
+ "crypto-common 0.2.2",
+ "ff 0.14.0",
+ "rand_core 0.10.1",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "primeorder"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
+dependencies = [
+ "elliptic-curve 0.14.3",
+ "once_cell",
+ "primefield",
+ "serdect 0.4.3",
+ "wnaf",
+]
+
+[[package]]
 name = "primitive-types"
 version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7839,9 +7915,9 @@ dependencies = [
 [[package]]
 name = "process-metrics"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
- "hotshot-types",
+ "hotshot-metrics",
  "humantime",
  "procfs",
  "sha2 0.10.9",
@@ -8056,7 +8132,7 @@ dependencies = [
  "once_cell",
  "socket2 0.6.5",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8128,7 +8204,7 @@ version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af"
 dependencies = [
- "chacha20 0.10.2",
+ "chacha20",
  "getrandom 0.4.3",
  "rand_core 0.10.1",
 ]
@@ -8425,7 +8501,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 [[package]]
 name = "request-response"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -8642,10 +8718,10 @@ dependencies = [
  "num-integer",
  "num-traits",
  "pkcs1",
- "pkcs8",
+ "pkcs8 0.10.2",
  "rand_core 0.6.4",
- "signature",
- "spki",
+ "signature 2.2.0",
+ "spki 0.7.3",
  "subtle",
  "zeroize",
 ]
@@ -8791,7 +8867,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -8863,7 +8939,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -9004,11 +9080,25 @@ version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3e97a565f76233a6003f9f5c54be1d9c5bdfa3eccfb189469f11ec4901c47dc"
 dependencies = [
- "base16ct",
- "der",
+ "base16ct 0.2.0",
+ "der 0.7.10",
  "generic-array 0.14.7",
- "pkcs8",
- "serdect",
+ "pkcs8 0.10.2",
+ "serdect 0.2.0",
+ "subtle",
+ "zeroize",
+]
+
+[[package]]
+name = "sec1"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d56d437c2f19203ce5f7122e507831de96f3d2d4d3be5af44a0b0a09d8a80e4d"
+dependencies = [
+ "base16ct 1.0.0",
+ "ctutils",
+ "der 0.8.3",
+ "hybrid-array",
  "subtle",
  "zeroize",
 ]
@@ -9199,9 +9289,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",
@@ -9305,7 +9395,17 @@ version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a84f14a19e9a014bb9f4512488d9829a68e04ecabffb0f9904cd1ace94598177"
 dependencies = [
- "base16ct",
+ "base16ct 0.2.0",
+ "serde",
+]
+
+[[package]]
+name = "serdect"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
+dependencies = [
+ "base16ct 1.0.0",
  "serde",
 ]
 
@@ -9401,6 +9501,7 @@ checksum = "77fd7028345d415a4034cf8777cd4f8ab1851274233b45f84e3d955502d93874"
 dependencies = [
  "digest 0.10.7",
  "keccak 0.1.6",
+ "zeroize",
 ]
 
 [[package]]
@@ -9487,6 +9588,15 @@ checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
 dependencies = [
  "digest 0.10.7",
  "rand_core 0.6.4",
+]
+
+[[package]]
+name = "signature"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
+dependencies = [
+ "rand_core 0.10.1",
 ]
 
 [[package]]
@@ -9614,18 +9724,20 @@ checksum = "199905e6153d6405f9728fe44daace35f8f837bbf830bb6e85fbd5828709a886"
 
 [[package]]
 name = "snow"
-version = "0.10.0"
+version = "0.10.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "599b506ccc4aff8cf7844bc42cf783009a434c1e26c964432560fb6d6ad02d82"
+checksum = "9cdc2f454d9ede9afabf52b058a4b871c856df58efb1ffa8ea1e67e32c40c42f"
 dependencies = [
- "aes-gcm 0.10.3",
- "blake2",
+ "aes-gcm 0.11.1",
+ "blake2 0.11.0",
+ "blake3",
  "chacha20poly1305",
  "curve25519-dalek",
- "getrandom 0.3.4",
+ "getrandom 0.4.3",
+ "p256",
  "ring 0.17.14",
  "rustc_version 0.4.1",
- "sha2 0.10.9",
+ "sha2 0.11.0",
  "subtle",
 ]
 
@@ -9671,7 +9783,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d91ed6c858b01f942cd56b37a94b3e0a1798290327d1236e4d9cf4eaca44d29d"
 dependencies = [
  "base64ct",
- "der",
+ "der 0.7.10",
+]
+
+[[package]]
+name = "spki"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7ef958a98b9d5da290cfc78946e9f3e61e1e62a18db0d92cac0b83cc161491a9"
+dependencies = [
+ "base64ct",
+ "der 0.8.3",
 ]
 
 [[package]]
@@ -9895,7 +10017,7 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 [[package]]
 name = "staking-cli"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "alloy",
  "anyhow",
@@ -9915,7 +10037,7 @@ dependencies = [
  "hotshot-contract-adapter",
  "hotshot-types",
  "jf-merkle-tree-compat",
- "jf-signature 0.4.2",
+ "jf-signature",
  "prometheus-parse",
  "rand 0.8.8",
  "rand_chacha 0.3.1",
@@ -9953,6 +10075,7 @@ dependencies = [
  "futures",
  "hickory-resolver",
  "hotshot-contract-adapter",
+ "hotshot-metrics",
  "hotshot-query-service",
  "hotshot-state-prover",
  "hotshot-types",
@@ -10352,7 +10475,7 @@ dependencies = [
  "getrandom 0.3.4",
  "once_cell",
  "rustix 1.1.5",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -10390,7 +10513,7 @@ dependencies = [
 [[package]]
 name = "test-utils"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 
 [[package]]
 name = "thiserror"
@@ -10642,9 +10765,9 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokio"
-version = "1.53.1"
+version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "202caea871b69668250d242070849eb495be178ed697a3e98aebce5bc81a0bed"
+checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
 dependencies = [
  "bytes",
  "libc",
@@ -11304,12 +11427,12 @@ dependencies = [
 
 [[package]]
 name = "universal-hash"
-version = "0.5.1"
+version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
+checksum = "f4987bdc12753382e0bec4a65c50738ffaabc998b9cdd1f952fb5f39b0048a96"
 dependencies = [
- "crypto-common 0.1.7",
- "subtle",
+ "crypto-common 0.2.2",
+ "ctutils",
 ]
 
 [[package]]
@@ -11511,7 +11634,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 [[package]]
 name = "versions"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "bincode",
  "serde",
@@ -11522,7 +11645,7 @@ dependencies = [
 [[package]]
 name = "vid"
 version = "0.1.0"
-source = "git+https://github.com/EspressoSystems/espresso-network.git?tag=0.7.2.1#026fe70683e5a38baf07840f23d5b6a07bfc7dde"
+source = "git+https://github.com/EspressoSystems/espresso-network.git?rev=e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5#e64ce7d6b2a8cd0606dc05c4b51af7f7d0fd59f5"
 dependencies = [
  "anyhow",
  "ark-bn254",
@@ -11833,7 +11956,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -12136,6 +12259,18 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "wnaf"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "795ca18b3fdb5e62bf982199278341ddcf7ebf7d32e25e212ad05d496e95f6fa"
+dependencies = [
+ "ff 0.14.0",
+ "group 0.14.0",
+ "hybrid-array",
+ "primefield",
+]
 
 [[package]]
 name = "writeable"

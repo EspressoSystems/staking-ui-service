@@ -12,7 +12,12 @@ use futures::{
     stream::{self, BoxStream},
 };
 use hotshot_query_service::{availability::LeafQueryData, types::HeightIndexed};
-use hotshot_types::utils::{epoch_from_block_number, root_block_in_epoch};
+use hotshot_types::{
+    PeerConfig,
+    epoch_membership::stake_table_scheme,
+    traits::signature_key::SchemeId,
+    utils::{epoch_from_block_number, root_block_in_epoch},
+};
 use surf_disco::{Client, ContentType, Url};
 use tokio::time::{sleep, timeout};
 use tracing::instrument;
@@ -308,7 +313,7 @@ impl QueryServiceClient {
                 leaf.height()
             ))
         })?;
-        Ok((leaf.leaf().clone(), signers.1.clone()))
+        Ok((leaf.leaf().clone(), signers.signer_bits().to_bitvec()))
     }
 }
 
@@ -383,6 +388,17 @@ impl EspressoClient for QueryServiceClient {
             ))
         );
         Ok(nodes)
+    }
+
+    #[instrument(skip(self))]
+    async fn epoch_scheme(&self, epoch: u64) -> Result<SchemeId> {
+        // The node's own stake table for the epoch, named by the keys it elects leaders by.
+        let stake_table: Vec<PeerConfig<SeqTypes>> = self
+            .client_json
+            .get(&format!("node/stake-table/{epoch}"))
+            .send()
+            .await?;
+        Ok(stake_table_scheme(stake_table.iter()))
     }
 
     #[instrument(skip(self))]
@@ -574,6 +590,34 @@ mod test {
             assert_eq!(stake_table.len(), 1);
             assert_eq!(stake_table, expected);
         }
+
+        network.stop_consensus().await;
+    }
+
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn test_epoch_scheme() {
+        let port = pick_unused_port().expect("No ports free");
+        let (mut network, _, _storage) = start_pos_network(port).await;
+
+        let opt = QueryServiceOptions::new(format!("http://localhost:{port}").parse().unwrap());
+        let client = QueryServiceClient::new(opt, DEFAULT_TOKEN_SUPPLY)
+            .await
+            .unwrap();
+        let epoch = client.wait_for_epochs().await;
+
+        // The network runs below protocol 0.8, so its stake tables name validators by BLS keys.
+        let scheme = client.epoch_scheme(epoch).await.unwrap();
+        assert_eq!(scheme, SchemeId::Bls);
+
+        // It is the scheme the node signs the epoch with.
+        let node_scheme = network
+            .server
+            .consensus_handle()
+            .membership_coordinator()
+            .stake_table_for_epoch(EpochNumber::new(epoch))
+            .unwrap()
+            .signature_scheme();
+        assert_eq!(scheme, node_scheme);
 
         network.stop_consensus().await;
     }

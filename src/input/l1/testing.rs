@@ -26,7 +26,6 @@ use alloy::{
     },
     rpc::types::TransactionReceipt,
     signers::local::PrivateKeySigner,
-    sol_types::SolValue,
 };
 use async_lock::RwLockReadGuard;
 use espresso_contract_deployer::{
@@ -37,7 +36,7 @@ use hotshot_contract_adapter::{
     sol_types::{
         G1PointSol,
         RewardClaim::RewardsClaimed,
-        StakeTableV3::{
+        StakeTableV4::{
             self, CommissionUpdated, ConsensusKeysUpdatedV2, Delegated, ExitEscrowPeriodUpdated,
             MetadataUriUpdated, Undelegated, ValidatorExit, ValidatorExitClaimed,
             ValidatorRegistered, ValidatorRegisteredV2, ValidatorRegisteredV3, WithdrawalClaimed,
@@ -45,9 +44,11 @@ use hotshot_contract_adapter::{
     },
     stake_table::{StateSignatureSol, sign_address_bls, sign_address_schnorr},
 };
-use hotshot_state_prover::v1::mock_ledger::STAKE_TABLE_CAPACITY_FOR_TEST;
+use hotshot_state_prover::v3::mock_ledger::STAKE_TABLE_CAPACITY_FOR_TEST;
 use hotshot_types::{
-    light_client::StateKeyPair, signature_key::BLSKeyPair, traits::signature_key::SignatureKey,
+    light_client::StateKeyPair,
+    signature_key::{BLSKeyPair, BLSPubKey},
+    traits::signature_key::SignatureKey,
     x25519,
 };
 use pretty_assertions::assert_eq;
@@ -57,6 +58,10 @@ use tide_disco::{Error as _, StatusCode, Url};
 use tokio::{task::spawn, time::sleep};
 
 use super::*;
+
+use espresso_types::testing::{TestValidator, register_v4, slh_dsa_key_bytes};
+use hotshot_types::slh_dsa::{SlhDsaPrivKey, SlhDsaPubKey};
+use tagged_base64::TaggedBase64;
 
 /// Easy-setup storage that just uses memory.
 #[derive(Clone, Debug, Default)]
@@ -419,7 +424,7 @@ impl Iterator for EventGenerator {
                     self.commissions.insert(event.account, event.commission);
 
                     if t == REGISTER {
-                        StakeTableV3Events::ValidatorRegistered(ValidatorRegistered {
+                        StakeTableV4Events::ValidatorRegistered(ValidatorRegistered {
                             account: event.account,
                             blsVk: event.blsVK,
                             schnorrVk: event.schnorrVK,
@@ -427,7 +432,7 @@ impl Iterator for EventGenerator {
                         })
                         .into()
                     } else {
-                        StakeTableV3Events::ValidatorRegisteredV2(event).into()
+                        StakeTableV4Events::ValidatorRegisteredV2(event).into()
                     }
                 }
 
@@ -455,12 +460,12 @@ impl Iterator for EventGenerator {
                     self.nodes.remove(&node);
                     self.commissions.remove(&node);
                     self.exited_nodes.insert(node);
-                    StakeTableV3Events::ValidatorExit(ValidatorExit { validator: node }).into()
+                    StakeTableV4Events::ValidatorExit(ValidatorExit { validator: node }).into()
                 }
 
                 EXIT_ESCROW_PERIOD_UPDATED => {
                     // Set the exit escrow period to something random.
-                    StakeTableV3Events::ExitEscrowPeriodUpdated(ExitEscrowPeriodUpdated {
+                    StakeTableV4Events::ExitEscrowPeriodUpdated(ExitEscrowPeriodUpdated {
                         newExitEscrowPeriod: self.rng.next_u64(),
                     })
                     .into()
@@ -483,7 +488,7 @@ impl Iterator for EventGenerator {
                         .and_modify(|existing| *existing += amount)
                         .or_insert(amount);
 
-                    StakeTableV3Events::Delegated(Delegated {
+                    StakeTableV4Events::Delegated(Delegated {
                         delegator,
                         validator,
                         amount,
@@ -528,7 +533,7 @@ impl Iterator for EventGenerator {
 
                     self.pending_undelegations.insert(key, undelegate_amount);
 
-                    StakeTableV3Events::Undelegated(Undelegated {
+                    StakeTableV4Events::Undelegated(Undelegated {
                         delegator,
                         validator: node,
                         amount: undelegate_amount,
@@ -553,7 +558,7 @@ impl Iterator for EventGenerator {
                         let amount = self.pending_undelegations.remove(&key).unwrap();
                         let (delegator, validator) = key;
                         // undelegationId is not tracked in EventGenerator, use 0 as placeholder
-                        StakeTableV3Events::WithdrawalClaimed(WithdrawalClaimed {
+                        StakeTableV4Events::WithdrawalClaimed(WithdrawalClaimed {
                             delegator,
                             validator,
                             undelegationId: 0,
@@ -564,7 +569,7 @@ impl Iterator for EventGenerator {
                         let key = pending_exits[idx - pending_undelegations.len()];
                         let amount = self.pending_exits.remove(&key).unwrap();
                         let (delegator, validator) = key;
-                        StakeTableV3Events::ValidatorExitClaimed(ValidatorExitClaimed {
+                        StakeTableV4Events::ValidatorExitClaimed(ValidatorExitClaimed {
                             delegator,
                             validator,
                             amount,
@@ -589,7 +594,7 @@ impl Iterator for EventGenerator {
                     let schnorr_sig: StateSignatureSol =
                         sign_address_schnorr(&new_schnorr_key, node).into();
 
-                    StakeTableV3Events::ConsensusKeysUpdatedV2(ConsensusKeysUpdatedV2 {
+                    StakeTableV4Events::ConsensusKeysUpdatedV2(ConsensusKeysUpdatedV2 {
                         account: node,
                         blsVK: new_bls_key.ver_key().into(),
                         schnorrVK: new_schnorr_key.ver_key().into(),
@@ -606,7 +611,7 @@ impl Iterator for EventGenerator {
                     let new_commission = self.rng.gen_range(0..COMMISSION_BASIS_POINTS);
                     let old_commission = self.commissions.insert(node, new_commission).unwrap();
 
-                    StakeTableV3Events::CommissionUpdated(CommissionUpdated {
+                    StakeTableV4Events::CommissionUpdated(CommissionUpdated {
                         validator: node,
                         oldCommission: old_commission,
                         newCommission: new_commission,
@@ -637,7 +642,7 @@ impl Iterator for EventGenerator {
                     let Some(&node) = self.nodes.iter().choose(&mut self.rng) else {
                         continue;
                     };
-                    StakeTableV3Events::MetadataUriUpdated(MetadataUriUpdated {
+                    StakeTableV4Events::MetadataUriUpdated(MetadataUriUpdated {
                         validator: node,
                         metadataUri: random_metadata_uri(&mut self.rng),
                     })
@@ -665,11 +670,10 @@ pub fn validator_registered_event_with_account(
     account: Address,
 ) -> ValidatorRegisteredV2 {
     let index = rng.next_u64();
-    let (bls_vk, bls_sk) = PubKey::generated_from_seed_indexed(Default::default(), index);
+    let (bls_vk, bls_sk) = BLSPubKey::generated_from_seed_indexed(Default::default(), index);
     let schnorr_key_pair = StateKeyPair::generate_from_seed_indexed(Default::default(), index);
 
-    let auth_msg = account.abi_encode();
-    let bls_sig = PubKey::sign(&bls_sk, &auth_msg).unwrap();
+    let bls_sig = sign_address_bls(&BLSKeyPair::from(bls_sk.bls().clone()), account);
     let schnorr_sig = sign_address_schnorr(&schnorr_key_pair, account);
 
     let commission = rng.gen_range(0..COMMISSION_BASIS_POINTS);
@@ -1245,7 +1249,7 @@ impl BackgroundTaskState {
             sign_address_schnorr(&new_schnorr_key, validator.address).into();
 
         tracing::debug!(signer = %validator.provider.default_signer_address(), "update keys");
-        match StakeTableV3::new(self.stake_table_addr, &validator.provider)
+        match StakeTableV4::new(self.stake_table_addr, &validator.provider)
             .updateConsensusKeysV2(
                 new_bls_key.ver_key().into(),
                 new_schnorr_key.ver_key().into(),
@@ -1295,7 +1299,7 @@ impl BackgroundTaskState {
         }
 
         let provider = ProviderBuilder::new().connect_http(self.rpc_url.clone());
-        let stake_table = StakeTableV3::new(self.stake_table_addr, &provider);
+        let stake_table = StakeTableV4::new(self.stake_table_addr, &provider);
 
         if let Ok(delegated_amount) = stake_table
             .delegations(validator.address, delegator.address)
@@ -1309,7 +1313,7 @@ impl BackgroundTaskState {
                 signer = %delegator.provider.default_signer_address(),
                 "undelegate"
             );
-            match StakeTableV3::new(self.stake_table_addr, &delegator.provider)
+            match StakeTableV4::new(self.stake_table_addr, &delegator.provider)
                 .undelegate(validator.address, undelegate_amount)
                 .send()
                 .await
@@ -1348,7 +1352,7 @@ impl BackgroundTaskState {
         let validator = &self.registered_validators[idx];
 
         tracing::debug!(signer = %validator.provider.default_signer_address(), "deregister");
-        match StakeTableV3::new(self.stake_table_addr, &validator.provider)
+        match StakeTableV4::new(self.stake_table_addr, &validator.provider)
             .deregisterValidator()
             .send()
             .await
@@ -1404,12 +1408,12 @@ impl BackgroundTaskState {
         if let Some(provider) = self.delegator_providers.get(&delegator_addr) {
             tracing::debug!(signer = %provider.default_signer_address(), "withdraw");
             let result = if is_exit {
-                StakeTableV3::new(self.stake_table_addr, &provider)
+                StakeTableV4::new(self.stake_table_addr, &provider)
                     .claimValidatorExit(validator_addr)
                     .send()
                     .await
             } else {
-                StakeTableV3::new(self.stake_table_addr, &provider)
+                StakeTableV4::new(self.stake_table_addr, &provider)
                     .claimWithdrawal(validator_addr)
                     .send()
                     .await
@@ -1484,146 +1488,79 @@ impl Drop for BackgroundStakeTableOps {
 }
 
 pub fn assert_events_eq(l: &L1Event, r: &L1Event) {
-    // Workaround for events not implementing [`PartialEq`].
-    match (l, r) {
-        (L1Event::StakeTable(l), L1Event::StakeTable(r)) => match (l.as_ref(), r.as_ref()) {
-            (
-                StakeTableV3Events::ValidatorRegistered(l),
-                StakeTableV3Events::ValidatorRegistered(r),
-            ) => {
-                assert_eq!(l.account, r.account);
-                assert_eq!(l.blsVk, r.blsVk);
-                assert_eq!(l.schnorrVk, r.schnorrVk);
-                assert_eq!(l.commission, r.commission);
-            }
-            (
-                StakeTableV3Events::ValidatorRegisteredV2(l),
-                StakeTableV3Events::ValidatorRegisteredV2(r),
-            ) => {
-                assert_eq!(l.account, r.account);
-                assert_eq!(l.blsVK, r.blsVK);
-                assert_eq!(l.schnorrVK, r.schnorrVK);
-                assert_eq!(l.commission, r.commission);
-            }
-            (
-                StakeTableV3Events::ValidatorRegisteredV3(l),
-                StakeTableV3Events::ValidatorRegisteredV3(r),
-            ) => {
-                assert_eq!(l.account, r.account);
-                assert_eq!(l.blsVK, r.blsVK);
-                assert_eq!(l.schnorrVK, r.schnorrVK);
-                assert_eq!(l.commission, r.commission);
-                assert_eq!(l.x25519Key, r.x25519Key);
-                assert_eq!(l.p2pAddr, r.p2pAddr);
-            }
-            (StakeTableV3Events::ValidatorExit(l), StakeTableV3Events::ValidatorExit(r)) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::ValidatorExitV2(l), StakeTableV3Events::ValidatorExitV2(r)) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::Delegated(l), StakeTableV3Events::Delegated(r)) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::Undelegated(l), StakeTableV3Events::Undelegated(r)) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::UndelegatedV2(l), StakeTableV3Events::UndelegatedV2(r)) => {
-                assert_eq!(l, r);
-            }
-            (
-                StakeTableV3Events::ConsensusKeysUpdated(l),
-                StakeTableV3Events::ConsensusKeysUpdated(r),
-            ) => {
-                assert_eq!(l.account, r.account);
-                assert_eq!(l.blsVK, r.blsVK);
-                assert_eq!(l.schnorrVK, r.schnorrVK);
-            }
-            (
-                StakeTableV3Events::ConsensusKeysUpdatedV2(l),
-                StakeTableV3Events::ConsensusKeysUpdatedV2(r),
-            ) => {
-                assert_eq!(l.account, r.account);
-                assert_eq!(l.blsVK, r.blsVK);
-                assert_eq!(l.schnorrVK, r.schnorrVK);
-            }
-            (
-                StakeTableV3Events::CommissionUpdated(l),
-                StakeTableV3Events::CommissionUpdated(r),
-            ) => {
-                assert_eq!(l, r);
-            }
-            (
-                StakeTableV3Events::ExitEscrowPeriodUpdated(l),
-                StakeTableV3Events::ExitEscrowPeriodUpdated(r),
-            ) => {
-                assert_eq!(l, r);
-            }
-            (
-                StakeTableV3Events::MaxCommissionIncreaseUpdated(l),
-                StakeTableV3Events::MaxCommissionIncreaseUpdated(r),
-            ) => {
-                assert_eq!(l, r);
-            }
-            (
-                StakeTableV3Events::MinCommissionUpdateIntervalUpdated(l),
-                StakeTableV3Events::MinCommissionUpdateIntervalUpdated(r),
-            ) => {
-                assert_eq!(l, r);
-            }
-            (
-                StakeTableV3Events::OwnershipTransferred(l),
-                StakeTableV3Events::OwnershipTransferred(r),
-            ) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::Paused(l), StakeTableV3Events::Paused(r)) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::Unpaused(l), StakeTableV3Events::Unpaused(r)) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::Initialized(l), StakeTableV3Events::Initialized(r)) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::RoleAdminChanged(l), StakeTableV3Events::RoleAdminChanged(r)) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::RoleGranted(l), StakeTableV3Events::RoleGranted(r)) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::RoleRevoked(l), StakeTableV3Events::RoleRevoked(r)) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::Upgraded(l), StakeTableV3Events::Upgraded(r)) => {
-                assert_eq!(l, r);
-            }
-            (StakeTableV3Events::Withdrawal(l), StakeTableV3Events::Withdrawal(r)) => {
-                assert_eq!(l, r);
-            }
-            (
-                StakeTableV3Events::WithdrawalClaimed(l),
-                StakeTableV3Events::WithdrawalClaimed(r),
-            ) => {
-                assert_eq!(l, r);
-            }
-            (
-                StakeTableV3Events::ValidatorExitClaimed(l),
-                StakeTableV3Events::ValidatorExitClaimed(r),
-            ) => {
-                assert_eq!(l, r);
-            }
-            (l, r) => {
-                let l = serde_json::to_string_pretty(l).unwrap();
-                let r = serde_json::to_string_pretty(r).unwrap();
-                panic!("mismatched stake table events:\n{l}\n{r}");
-            }
-        },
-        (L1Event::Reward(l), L1Event::Reward(r)) => {
-            assert_eq!(l, r);
-        }
-        (l, r) => {
-            panic!("Reward event mismatched with stake table event:\n{l:#?}\n{r:#?}");
-        }
+    assert_eq!(l, r);
+}
+
+impl ContractDeployment {
+    /// Upgrade the stake table proxy from V3 to StakeTableV4, as its owner.
+    ///
+    /// The owner must be the first account of the dev mnemonic, as with
+    /// [`DeploymentConfig::default`].
+    pub async fn upgrade_stake_table_to_v4(&self) -> Result<TransactionReceipt> {
+        let provider = ProviderBuilder::new()
+            .wallet(EthereumWallet::from(build_signer(DEV_MNEMONIC, 0)))
+            .connect_http(self.rpc_url.clone());
+        ensure!(
+            provider.default_signer_address() == self.admin,
+            Error::internal().context(format!(
+                "the stake table owner {} is not the first dev account",
+                self.admin
+            ))
+        );
+
+        let implementation = StakeTableV4::deploy(&provider).await.map_err(|err| {
+            Error::internal().context(format!("Failed to deploy StakeTableV4: {err}"))
+        })?;
+        let proxy = StakeTableV4::new(self.stake_table_addr, &provider);
+        let initialize = proxy.initializeV4().calldata().clone();
+        let receipt = proxy
+            .upgradeToAndCall(*implementation.address(), initialize)
+            .send()
+            .await
+            .map_err(|err| {
+                Error::internal().context(format!("Failed to upgrade to StakeTableV4: {err}"))
+            })?
+            .get_receipt()
+            .await
+            .map_err(|err| {
+                Error::internal().context(format!("Failed to upgrade to StakeTableV4: {err}"))
+            })?;
+        ensure!(
+            receipt.status(),
+            Error::internal().context(format!("StakeTableV4 upgrade reverted: {receipt:?}"))
+        );
+
+        let version = proxy.getVersion().call().await.map_err(|err| {
+            Error::internal().context(format!("Failed to read the stake table version: {err}"))
+        })?;
+        ensure!(
+            version.majorVersion == 4,
+            Error::internal().context(format!(
+                "stake table at major version {} after the V4 upgrade",
+                version.majorVersion
+            ))
+        );
+        Ok(receipt)
     }
+}
+
+/// The `staking_key` of a node whose consensus key is the SLH-DSA key `key`.
+pub fn slh_dsa_staking_key(key: &SlhDsaPrivKey) -> TaggedBase64 {
+    TaggedBase64::from(SlhDsaPubKey::from(slh_dsa_key_bytes(key)))
+}
+
+/// The `state_key` of a node whose Schnorr key is the one of `validator`.
+pub fn schnorr_state_key(validator: &TestValidator) -> TaggedBase64 {
+    StateVerKey::try_from(validator.schnorr_vk).unwrap().into()
+}
+
+/// A valid StakeTableV4 registration of a random validator, without a metadata URI.
+///
+/// Returns the validator's keys, its SLH-DSA key and the registration.
+pub fn validator_registered_v4_event() -> (TestValidator, SlhDsaPrivKey, ValidatorRegisteredV4) {
+    let validator = TestValidator::random();
+    let slh_dsa_key = SlhDsaPrivKey::generate().unwrap();
+    let mut event = register_v4(&validator, &slh_dsa_key);
+    event.metadataUri = "".into();
+    (validator, slh_dsa_key, event)
 }

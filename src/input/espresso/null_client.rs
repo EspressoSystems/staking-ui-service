@@ -5,6 +5,7 @@ use std::future::pending;
 use bitvec::vec::BitVec;
 use espresso_types::{AuthenticatedValidatorMap, Leaf2};
 use futures::{Stream, stream};
+use hotshot_types::traits::signature_key::SchemeId;
 
 use crate::{
     Error, Result,
@@ -31,6 +32,11 @@ impl EspressoClient for NullEspressoClient {
     }
 
     async fn stake_table_for_epoch(&self, _epoch: u64) -> Result<AuthenticatedValidatorMap> {
+        Err(Error::not_initialized()
+            .context("Espresso data source is disabled (running in L1-only mode)"))
+    }
+
+    async fn epoch_scheme(&self, _epoch: u64) -> Result<SchemeId> {
         Err(Error::not_initialized()
             .context("Espresso data source is disabled (running in L1-only mode)"))
     }

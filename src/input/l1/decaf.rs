@@ -9,7 +9,7 @@ use std::{
 };
 
 use alloy::primitives::{Address, BlockHash, address};
-use hotshot_contract_adapter::sol_types::StakeTableV3::StakeTableV3Events;
+use hotshot_contract_adapter::sol_types::StakeTableV4::StakeTableV4Events;
 use serde::{Deserialize, Serialize};
 
 use super::L1Event;
@@ -28,7 +28,7 @@ pub const GENESIS_BLOCK: u64 = 8_077_808;
 /// Last block of the V1 deployment, containing the V1 -> V2 upgrade transaction. Blocks up to and
 /// including this one are served from [`events`] and never fetched over RPC: the V1 encoding,
 /// notably the `Upgrade(address)` log in this block, is not decodable by
-/// `StakeTableV3Events::decode_raw_log`.
+/// `StakeTableV4Events::decode_raw_log`.
 pub const CUTOFF_BLOCK: u64 = 9_803_910;
 
 /// One block's V1 events, as serialized in `decaf_v1_events.json` by `extract-decaf-events`.
@@ -38,7 +38,7 @@ pub struct Block {
     pub hash: BlockHash,
     pub parent: BlockHash,
     pub timestamp: Timestamp,
-    pub events: Vec<StakeTableV3Events>,
+    pub events: Vec<StakeTableV4Events>,
 }
 
 static EVENTS: LazyLock<BTreeMap<L1BlockId, (Timestamp, Vec<L1Event>)>> = LazyLock::new(|| {
@@ -92,6 +92,16 @@ mod test {
         metrics::PrometheusMetrics,
     };
 
+    /// The embedded events were written from the StakeTable V3 bindings. They read into the V4
+    /// bindings and write back the same JSON, so the file needs no regeneration.
+    #[test_log::test]
+    fn test_events_json_reads_into_v4_bindings_unchanged() {
+        let json = include_str!("decaf_v1_events.json");
+        let blocks: Vec<Block> = serde_json::from_str(json).unwrap();
+        let expected: serde_json::Value = serde_json::from_str(json).unwrap();
+        assert_eq!(serde_json::to_value(&blocks).unwrap(), expected);
+    }
+
     #[test_log::test]
     fn test_events_embed_ok() {
         let mut delegated = 0;
@@ -106,16 +116,12 @@ mod test {
                     panic!("unexpected reward event in V1 data: {event:?}");
                 };
                 match event.as_ref() {
-                    StakeTableV3Events::Delegated(_) => delegated += 1,
-                    StakeTableV3Events::ValidatorRegistered(_) => registered += 1,
-                    StakeTableV3Events::Undelegated(_) => undelegated += 1,
-                    StakeTableV3Events::WithdrawalClaimed(_) => withdrawal_claimed += 1,
-                    StakeTableV3Events::ValidatorExit(_) => validator_exit += 1,
-                    // `StakeTableV3Events` implements `Serialize` but not `Debug`.
-                    other => panic!(
-                        "unexpected event type in V1 data: {}",
-                        serde_json::to_string(other).unwrap()
-                    ),
+                    StakeTableV4Events::Delegated(_) => delegated += 1,
+                    StakeTableV4Events::ValidatorRegistered(_) => registered += 1,
+                    StakeTableV4Events::Undelegated(_) => undelegated += 1,
+                    StakeTableV4Events::WithdrawalClaimed(_) => withdrawal_claimed += 1,
+                    StakeTableV4Events::ValidatorExit(_) => validator_exit += 1,
+                    other => panic!("unexpected event type in V1 data: {other:?}"),
                 }
             }
         }

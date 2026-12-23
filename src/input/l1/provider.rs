@@ -10,15 +10,13 @@ use crate::{
 };
 use alloy::{
     eips::{BlockId, BlockNumberOrTag},
-    primitives::{address, utils::format_ether},
+    primitives::{LogData, address, utils::format_ether},
     providers::Provider,
     rpc::types::{Filter, Log},
     sol_types::SolEventInterface,
 };
 use hotshot_contract_adapter::sol_types::{
-    EspToken,
-    RewardClaim::RewardClaimEvents,
-    StakeTableV3::{self, StakeTableV3Events},
+    EspToken, RewardClaim::RewardClaimEvents, StakeTableV3, StakeTableV4::StakeTableV4Events,
 };
 use tracing::instrument;
 
@@ -292,16 +290,20 @@ pub(super) async fn get_events(
 
         // Try to decode stake table event
         if log.address() == stake_table_address {
-            let event = StakeTableV3Events::decode_raw_log(log.topics(), &log.data().data)
-                .unwrap_or_else(|e| {
-                    // This is a panic, not an error, as it should be impossible to successfully
-                    // retrieve an event from the stake table address but not be able to decode it.
-                    panic!(
-                        "failed to decode event from stake table {stake_table_address}, tx {:?}: {e:#}",
-                        log.transaction_hash
-                    );
-                });
-            events_for_block.push(L1Event::StakeTable(Arc::new(event)));
+            let event = decode_stake_table_log(log.data()).unwrap_or_else(|e| {
+                // This is a panic, not an error: skipping an event of the stake table would leave
+                // the node set wrong for good. A new contract version needs a release of this
+                // service that decodes its events. The node fetches only the event signatures it
+                // knows and drops a V1-V3 log of those that does not decode; a release that meets
+                // such a log must drop it too, so the node set keeps matching the node's.
+                panic!(
+                    "failed to decode event from stake table {stake_table_address}, tx {:?}, \
+                     topic0 {:?}: {e:#}",
+                    log.transaction_hash,
+                    log.topic0(),
+                );
+            });
+            events_for_block.push(event);
             continue;
         }
 
@@ -329,6 +331,11 @@ pub(super) async fn get_events(
     Ok(events)
 }
 
+/// Decode a log of the stake table contract, of any contract version V1 to V4.
+pub(super) fn decode_stake_table_log(log: &LogData) -> alloy::sol_types::Result<L1Event> {
+    Ok(StakeTableV4Events::decode_raw_log(log.topics(), &log.data)?.into())
+}
+
 #[cfg(test)]
 mod test {
     use alloy::{
@@ -352,6 +359,246 @@ mod test {
     };
 
     use super::*;
+
+    use alloy::{primitives::IntoLogData, sol_types::SolEvent};
+    use espresso_types::testing::{TestValidator, key_update_v4, register_v4, slh_dsa_key_update};
+    use hotshot_contract_adapter::sol_types::{
+        RewardClaim::RewardsClaimed,
+        StakeTableV3::StakeTableV3Events,
+        StakeTableV4,
+        StakeTableV4::{Delegated, ValidatorExitV2, ValidatorRegistered},
+    };
+    use hotshot_types::{slh_dsa::SlhDsaPrivKey, x25519};
+
+    use crate::input::l1::testing::{validator_registered_event, validator_registered_v3_event};
+
+    /// F98: a StakeTable V4 contract emits `ValidatorRegisteredV4`, `SlhDsaKeyUpdated` and
+    /// `ConsensusKeysUpdatedV4`, which the V3 decoder cannot decode, so the service panicked on the
+    /// first one. Each must decode to the same event as [`L1Event::StakeTable`].
+    #[test_log::test]
+    fn test_decode_stake_table_log_v4_events() {
+        let validator = TestValidator::random();
+        let events = [
+            StakeTableV4Events::ValidatorRegisteredV4(register_v4(
+                &validator,
+                &SlhDsaPrivKey::generate().unwrap(),
+            )),
+            StakeTableV4Events::SlhDsaKeyUpdated(slh_dsa_key_update(
+                validator.account,
+                &SlhDsaPrivKey::generate().unwrap(),
+            )),
+            StakeTableV4Events::ConsensusKeysUpdatedV4(key_update_v4(
+                &validator.randomize_keys(),
+                &SlhDsaPrivKey::generate().unwrap(),
+            )),
+        ];
+
+        for event in events {
+            tracing::info!(?event, "decoding V4 event");
+            let log = event.to_log_data();
+
+            // The decoder the service used before cannot decode this log.
+            assert!(StakeTableV3Events::decode_raw_log(log.topics(), &log.data).is_err());
+
+            let decoded = decode_stake_table_log(&log).unwrap();
+            let L1Event::StakeTable(decoded) = decoded else {
+                panic!("V4 event decoded as {decoded:?}");
+            };
+            assert_eq!(*decoded, event);
+        }
+    }
+
+    /// Events of stake table contracts V1 to V3, which a V4 contract also emits, still decode as
+    /// [`L1Event::StakeTable`]. A log of another contract is an error.
+    #[test_log::test]
+    fn test_decode_stake_table_log_v1_to_v3_events() {
+        let mut rng = StdRng::seed_from_u64(0);
+        let v2 = validator_registered_event(&mut rng);
+        let v3 = validator_registered_v3_event(&mut rng);
+        let events = [
+            StakeTableV4Events::ValidatorRegistered(ValidatorRegistered {
+                account: v2.account,
+                blsVk: v2.blsVK,
+                schnorrVk: v2.schnorrVK,
+                commission: v2.commission,
+            }),
+            StakeTableV4Events::ValidatorRegisteredV2(v2.clone()),
+            StakeTableV4Events::ValidatorRegisteredV3(v3),
+            StakeTableV4Events::Delegated(Delegated {
+                delegator: Address::random(),
+                validator: v2.account,
+                amount: U256::from(1000),
+            }),
+            StakeTableV4Events::ValidatorExitV2(ValidatorExitV2 {
+                validator: v2.account,
+                unlocksAt: U256::from(12345),
+            }),
+        ];
+
+        for event in events {
+            let log = event.to_log_data();
+            let decoded = decode_stake_table_log(&log).unwrap();
+            assert!(
+                matches!(decoded, L1Event::StakeTable(_)),
+                "V1-V3 event decoded as {decoded:?}"
+            );
+            assert_events_eq(&decoded, &L1Event::StakeTable(Arc::new(event)));
+        }
+
+        // An event of the reward claim contract is not a stake table event.
+        let log = RewardsClaimed {
+            user: Address::random(),
+            amount: U256::from(1),
+        }
+        .encode_log_data();
+        assert!(decode_stake_table_log(&log).is_err());
+
+        // Nor is a log without topics.
+        let log = LogData::new_unchecked(vec![], Default::default());
+        assert!(decode_stake_table_log(&log).is_err());
+    }
+
+    /// End to end against a StakeTable V4 contract: `get_events` returns every event of a V4
+    /// validator in order, the V4 ones as [`L1Event::StakeTableV4`], and does not panic.
+    #[test_log::test(tokio::test(flavor = "multi_thread"))]
+    async fn test_get_events_stake_table_v4() {
+        let anvil = Anvil::new().spawn();
+        let rpc_url: Url = anvil.endpoint().parse().unwrap();
+        let deployment = ContractDeployment::deploy(rpc_url.clone()).await.unwrap();
+        deployment.upgrade_stake_table_to_v4().await.unwrap();
+
+        // The validator registers from its own account. The deployer holds the tokens, so it
+        // delegates.
+        let wallet = |index: u32| {
+            MnemonicBuilder::english()
+                .phrase(DEV_MNEMONIC)
+                .index(index)
+                .unwrap()
+                .build()
+                .unwrap()
+        };
+        let delegator_provider = ProviderBuilder::new()
+            .wallet(wallet(0))
+            .connect_http(rpc_url.clone());
+        let validator_provider = ProviderBuilder::new()
+            .wallet(wallet(1))
+            .connect_http(rpc_url.clone());
+        let delegator = delegator_provider.default_signer_address();
+        let account = validator_provider.default_signer_address();
+
+        // Fresh keys: the contract rejects a used Schnorr, x25519 or SLH-DSA key, and an x25519
+        // key that is not canonical.
+        let mut rng = StdRng::seed_from_u64(0);
+        let x25519_key = x25519::Keypair::generated_from_seed_indexed([1; 32], 0)
+            .unwrap()
+            .public_key()
+            .as_bytes();
+        let validator =
+            TestValidator::keys_from_rng(&mut rng, account, 500).with_x25519_key(x25519_key);
+        let registration = register_v4(&validator, &SlhDsaPrivKey::generate().unwrap());
+        let amount = parse_ether("1").unwrap();
+        let delegation = Delegated {
+            delegator,
+            validator: account,
+            amount,
+        };
+        let slh_dsa_update = slh_dsa_key_update(account, &SlhDsaPrivKey::generate().unwrap());
+        let keys_update = key_update_v4(
+            &TestValidator::keys_from_rng(&mut rng, account, 500),
+            &SlhDsaPrivKey::generate().unwrap(),
+        );
+
+        let stake_table = StakeTableV4::new(deployment.stake_table_addr, &validator_provider);
+        let receipt = stake_table
+            .registerValidatorV4(
+                registration.schnorrVK,
+                registration.schnorrSig.clone(),
+                registration.commission,
+                registration.metadataUri.clone(),
+                registration.x25519Key,
+                registration.p2pAddr.clone(),
+                registration.slhDsaVK,
+                registration.slhDsaSig.clone(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .get_receipt()
+            .await
+            .unwrap();
+        assert!(receipt.status());
+        let from_block = receipt.block_number.unwrap();
+        tracing::info!(from_block, "registered V4 validator");
+
+        let receipt = EspTokenV2::new(deployment.token_addr, &delegator_provider)
+            .approve(deployment.stake_table_addr, amount)
+            .send()
+            .await
+            .unwrap()
+            .get_receipt()
+            .await
+            .unwrap();
+        assert!(receipt.status());
+        let receipt = StakeTableV4::new(deployment.stake_table_addr, &delegator_provider)
+            .delegate(account, amount)
+            .send()
+            .await
+            .unwrap()
+            .get_receipt()
+            .await
+            .unwrap();
+        assert!(receipt.status());
+        tracing::info!("delegated to V4 validator");
+
+        let receipt = stake_table
+            .updateSlhDsaKey(slh_dsa_update.slhDsaVK, slh_dsa_update.slhDsaSig.clone())
+            .send()
+            .await
+            .unwrap()
+            .get_receipt()
+            .await
+            .unwrap();
+        assert!(receipt.status());
+        let receipt = stake_table
+            .updateConsensusKeysV4(
+                keys_update.schnorrVK,
+                keys_update.schnorrSig.clone(),
+                keys_update.slhDsaVK,
+                keys_update.slhDsaSig.clone(),
+            )
+            .send()
+            .await
+            .unwrap()
+            .get_receipt()
+            .await
+            .unwrap();
+        assert!(receipt.status());
+        tracing::info!("updated keys of V4 validator");
+
+        let events = get_events(
+            &validator_provider,
+            Filter::new().from_block(from_block),
+            deployment.stake_table_addr,
+            deployment.reward_claim_addr,
+        )
+        .await
+        .unwrap()
+        .into_values()
+        .flat_map(|(_, events)| events)
+        .collect::<Vec<_>>();
+        tracing::info!(?events, "retrieved events from provider");
+
+        let expected = [
+            L1Event::from(StakeTableV4Events::ValidatorRegisteredV4(registration)),
+            L1Event::from(StakeTableV4Events::Delegated(delegation)),
+            L1Event::from(StakeTableV4Events::SlhDsaKeyUpdated(slh_dsa_update)),
+            L1Event::from(StakeTableV4Events::ConsensusKeysUpdatedV4(keys_update)),
+        ];
+        assert_eq!(events.len(), expected.len());
+        for (event, expected) in events.iter().zip(&expected) {
+            assert_events_eq(event, expected);
+        }
+    }
 
     #[tokio::test]
     #[test_log::test]
@@ -390,7 +637,7 @@ mod test {
             .connect_http(anvil.endpoint_url());
 
         let stake_table_address = deployment.stake_table_addr;
-        let contract = StakeTableV3::new(stake_table_address, &provider);
+        let contract = StakeTableV4::new(stake_table_address, &provider);
 
         // Change the exit escrow period, to verify that the genesis snapshot loads the exit escrow
         // period from the time when the contract was initialized, not what it is now.
@@ -450,7 +697,7 @@ mod test {
                     StdRng::seed_from_u64(index as u64),
                     address,
                 );
-                let stake_table = StakeTableV3::new(deployment.stake_table_addr, provider.clone());
+                let stake_table = StakeTableV4::new(deployment.stake_table_addr, provider.clone());
                 tracing::info!(index, %address, "submitting registration");
                 async move {
                     let tx = stake_table
@@ -473,7 +720,7 @@ mod test {
                     tracing::info!(index, "transaction mined");
 
                     let expected_event = L1Event::StakeTable(Arc::new(
-                        StakeTableV3Events::ValidatorRegisteredV3(node),
+                        StakeTableV4Events::ValidatorRegisteredV3(node),
                     ));
                     (receipt, expected_event)
                 }
@@ -599,7 +846,7 @@ mod test {
             .next()
             .unwrap()
             .1;
-        let stake_table_init_block = StakeTableV3::new(deployment.stake_table_addr, &provider)
+        let stake_table_init_block = StakeTableV4::new(deployment.stake_table_addr, &provider)
             .initializedAtBlock()
             .call()
             .await
